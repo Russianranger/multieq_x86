@@ -53,6 +53,14 @@ jobs:
           go build -trimpath -ldflags "$flags" -o bin/multieqctl.exe ./cmd/multieqctl
           ./bin/multieqctl.exe version
           ls -l bin
+      - name: Window self test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath bin/MultiEQ.exe -ArgumentList '-selftest' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'the window did not close within 60 seconds' }
+          $report = Join-Path ([IO.Path]::GetTempPath()) 'MultiEQ-selftest.txt'
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode -ne 0) { throw "the window self test failed (exit code $($p.ExitCode))" }
       - uses: actions/upload-artifact@v4
         with:
           name: launcher

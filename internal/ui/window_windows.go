@@ -41,7 +41,9 @@ const (
 	wmAppLaunchDone = wmApp + 2
 	wmAppStopDone   = wmApp + 3
 
-	timerID = 1
+	timerID     = 1
+	selfTestID  = 2
+	selfTestEnd = 3
 )
 
 type pickRequest struct {
@@ -78,18 +80,26 @@ type Window struct {
 	requests   chan pickRequest
 	lastFolder string
 	lastServer string
+	selfTest   bool
+	selfErr    error
 }
 
 var current *Window
 
 // Run shows the window and runs until it is closed. It must be called from
 // the main goroutine.
-func Run(l *launch.Launcher, title string) error {
+func Run(l *launch.Launcher, title string) error { return run(l, title, false) }
+
+// SelfTest opens the window, feeds it status, progress and log lines the way a
+// launch does, and closes it again. CI runs it to catch Win32 mistakes.
+func SelfTest(l *launch.Launcher) error { return run(l, "MultiEQ self test", true) }
+
+func run(l *launch.Launcher, title string, selfTest bool) error {
 	runtime.LockOSThread()
-	if !singleInstance() {
+	if !selfTest && !singleInstance() {
 		return nil
 	}
-	w := &Window{l: l, title: title, requests: make(chan pickRequest, 1)}
+	w := &Window{l: l, title: title, requests: make(chan pickRequest, 1), selfTest: selfTest}
 	current = w
 	l.UI = w
 	enableVisualStyles()
@@ -127,6 +137,9 @@ func Run(l *launch.Launcher, title string) error {
 	w.hwnd = hwnd
 	w.createControls(inst)
 	pSetTimer.Call(hwnd, timerID, 150, 0)
+	if selfTest {
+		pSetTimer.Call(hwnd, selfTestID, 500, 0)
+	}
 	pShowWindow.Call(hwnd, swShow)
 	pUpdateWindow.Call(hwnd)
 
@@ -145,7 +158,39 @@ func Run(l *launch.Launcher, title string) error {
 		pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
-	return nil
+	return w.selfErr
+}
+
+// selfTestStep runs on the window thread during SelfTest.
+func (w *Window) selfTestStep(id uintptr) {
+	switch id {
+	case selfTestID:
+		pKillTimer.Call(w.hwnd, selfTestID)
+		for name, h := range map[string]uintptr{"status": w.status, "progress": w.progress, "launch": w.launchBtn,
+			"folder info": w.folderInfo, "server info": w.serverInfo, "stop": w.stopBtn, "folder": w.folderBtn,
+			"logs": w.logsBtn, "more": w.moreBtn, "log": w.log} {
+			if h == 0 {
+				w.selfErr = fmt.Errorf("the %s control was not created", name)
+			}
+		}
+		w.Status("Self test: status line")
+		w.Progress(0, 0)
+		w.tick()
+		w.Progress(40, 100)
+		for i := 0; i < 200; i++ {
+			w.Log(fmt.Sprintf("self test log line %d with some text to wrap around the edge of the box", i))
+		}
+		w.tick()
+		if n, _, _ := pGetWindowTextLengthW.Call(w.log); n < 1000 && w.selfErr == nil {
+			w.selfErr = fmt.Errorf("the log box holds %d characters after 200 lines", n)
+		}
+		w.Progress(-1, 0)
+		w.tick()
+		pSetTimer.Call(w.hwnd, selfTestEnd, 300, 0)
+	case selfTestEnd:
+		pKillTimer.Call(w.hwnd, selfTestEnd)
+		postMessage(w.hwnd, wmClose, 0, 0)
+	}
 }
 
 func singleInstance() bool {
@@ -291,6 +336,10 @@ func wndProc(hwnd, m, wparam, lparam uintptr) uintptr {
 		w.command(int(loword(wparam)))
 		return 0
 	case wmTimer:
+		if wparam != timerID {
+			w.selfTestStep(wparam)
+			return 0
+		}
 		w.tick()
 		return 0
 	case wmAppRequest:

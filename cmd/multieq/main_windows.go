@@ -6,10 +6,12 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"syscall"
 	"unsafe"
 
 	"github.com/Russianranger/multieq_x86/internal/app"
+	"github.com/Russianranger/multieq_x86/internal/launch"
 	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/ui"
 )
@@ -24,6 +26,10 @@ func fatal(text string) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-selftest" {
+		selfTest()
+		return
+	}
 	if err := procs.Init(); err != nil {
 		// Without the job object leftovers are still cleaned up at the next launch.
 		_ = err
@@ -39,4 +45,25 @@ func main() {
 	if err := ui.Run(l, "MultiEQ · Triptych Triumvirate"); err != nil {
 		fatal(err.Error())
 	}
+}
+
+// selfTest opens and closes the window with throwaway settings (used by CI).
+// The result goes to MultiEQ-selftest.txt in the temp folder, since a GUI
+// program has no console.
+func selfTest() {
+	dir, err := os.MkdirTemp("", "multieq-selftest")
+	report := filepath.Join(os.TempDir(), "MultiEQ-selftest.txt")
+	if err == nil {
+		var l *launch.Launcher
+		l, err = app.Load(app.Options{DataDir: filepath.Join(dir, "data"), SettingsPath: filepath.Join(dir, "settings.json")})
+		if err == nil {
+			err = ui.SelfTest(l)
+		}
+		os.RemoveAll(dir)
+	}
+	if err != nil {
+		os.WriteFile(report, []byte("FAIL: "+err.Error()+"\r\n"), 0o644)
+		os.Exit(1)
+	}
+	os.WriteFile(report, []byte("PASS\r\n"), 0o644)
 }

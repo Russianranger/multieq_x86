@@ -38,6 +38,7 @@ var (
 	pLoadCursorW              = user32.NewProc("LoadCursorW")
 	pLoadIconW                = user32.NewProc("LoadIconW")
 	pSetTimer                 = user32.NewProc("SetTimer")
+	pKillTimer                = user32.NewProc("KillTimer")
 	pSetProcessDPIAware       = user32.NewProc("SetProcessDPIAware")
 	pAdjustWindowRectEx       = user32.NewProc("AdjustWindowRectEx")
 	pGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
