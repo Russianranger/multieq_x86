@@ -3,12 +3,19 @@
 # folder, and the two config examples the launcher fills in. Debug symbols go
 # into symbols-<version>.zip.
 #
-# Usage: stage.ps1 -Source <triptych checkout> -Build <cmake build folder> -Out <dist> -Version <version>
+# Every DLL the programs import must be next to them or part of Windows: DLLs
+# from the vcpkg dependencies and the Visual C++ runtime (which a home PC may
+# not have) are copied in, and anything still missing stops the build.
+#
+# Usage: stage.ps1 -Source <triptych checkout> -Build <cmake build folder> -Out <dist> -Version <version> -PackTool <packtool.exe>
 param(
     [Parameter(Mandatory)] [string] $Source,
     [Parameter(Mandatory)] [string] $Build,
     [Parameter(Mandatory)] [string] $Out,
-    [Parameter(Mandatory)] [string] $Version
+    [Parameter(Mandatory)] [string] $Version,
+    [Parameter(Mandatory)] [string] $PackTool,
+    # Perl's bin folder: the launcher puts it on PATH, so perl524.dll is not copied.
+    [string] $PerlBin = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -24,6 +31,24 @@ $required = 'world.exe', 'zone.exe', 'loginserver.exe', 'ucs.exe', 'queryserv.ex
 foreach ($e in $required) {
     if (-not (Test-Path (Join-Path $stage $e))) { throw "the build did not produce $e" }
 }
+
+# DLLs: vcpkg's runtime DLLs and the Visual C++ runtime, as far as imported.
+$copyFrom = @()
+$copyFrom += Get-ChildItem (Join-Path $srv 'vcpkg') -Directory -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\installed\\x64-windows\\bin$' } | ForEach-Object FullName
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products * -property installationPath
+$redist = Get-ChildItem (Join-Path $vs 'VC\Redist\MSVC') -Directory | Where-Object Name -match '^\d' |
+    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if ($redist) {
+    $copyFrom += Get-ChildItem (Join-Path $redist.FullName 'x64') -Directory -Filter 'Microsoft.VC14*.CRT' | ForEach-Object FullName
+}
+Write-Host "Copying missing DLLs from:`n  $($copyFrom -join "`n  ")"
+$depArgs = @('deps', '-dir', $stage, '-system', (Join-Path $env:WINDIR 'System32'))
+foreach ($d in $copyFrom) { $depArgs += @('-copy-from', $d) }
+if ($PerlBin) { $depArgs += @('-runtime-dir', $PerlBin) }
+& $PackTool @depArgs
+if ($LASTEXITCODE -ne 0) { throw 'the server programs need DLLs that are not in the pack' }
 
 # Opcode files for every client the server speaks to, and the login server's.
 Copy-Item (Join-Path $srv 'utils\patches\*.conf') $stage

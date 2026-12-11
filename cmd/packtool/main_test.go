@@ -1,7 +1,9 @@
 package main
 
 import (
+	"debug/pe"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -53,5 +55,64 @@ func TestBuildManifestAndVerify(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "perl-b.zip"), nil, 0o644)
 	if _, err := buildManifest(dir, "v", "test", "T", pack.Source{}, nil, time.Now()); err == nil {
 		t.Fatal("duplicate component not reported")
+	}
+}
+
+func TestDeps(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not available")
+	}
+	// A small Windows program: Go binaries import only Windows DLLs.
+	src := t.TempDir()
+	os.WriteFile(filepath.Join(src, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
+	os.WriteFile(filepath.Join(src, "go.mod"), []byte("module x\ngo 1.24\n"), 0o644)
+	exe := filepath.Join(t.TempDir(), "tool.exe")
+	cmd := exec.Command("go", "build", "-o", exe, ".")
+	cmd.Dir = src
+	cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	data, _ := os.ReadFile(exe)
+	f, err := pe.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	libs, _ := importedDLLs(f)
+	f.Close()
+	if len(libs) == 0 {
+		t.Fatal("the test program imports nothing")
+	}
+
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "tool.exe"), data, 0o755)
+	if copied, problems, err := deps(dir, "", nil, nil); err != nil || len(problems) != 0 || len(copied) != 0 {
+		t.Fatalf("without a system folder: %v, %v, %v", copied, problems, err)
+	}
+	emptySystem := t.TempDir()
+	_, problems, err := deps(dir, emptySystem, nil, nil)
+	if err != nil || len(problems) == 0 {
+		t.Fatalf("missing system DLLs not reported: %v, %v", problems, err)
+	}
+	// Offer stand-ins (copies of the program itself, which import the same
+	// names) and check they are copied in and resolve everything.
+	stock := t.TempDir()
+	for _, lib := range libs {
+		os.WriteFile(filepath.Join(stock, lib), data, 0o644)
+	}
+	if _, problems, err := deps(dir, emptySystem, nil, []string{stock}); err != nil || len(problems) != 0 {
+		t.Fatalf("runtime dir not accepted: %v, %v", problems, err)
+	}
+	copied, problems, err := deps(dir, emptySystem, []string{stock}, nil)
+	if err != nil || len(problems) != 0 || len(copied) != len(libs) {
+		t.Fatalf("copy: %v, %v, %v (libs %v)", copied, problems, err, libs)
+	}
+}
+
+func TestShipped(t *testing.T) {
+	for name, want := range map[string]bool{"MSVCP140.dll": true, "VCRUNTIME140_1.dll": true, "KERNEL32.dll": false, "libmariadb.dll": false} {
+		if shipped(name) != want {
+			t.Errorf("shipped(%s) = %v", name, !want)
+		}
 	}
 }

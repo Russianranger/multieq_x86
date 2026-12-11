@@ -5,6 +5,7 @@
 //	    -source-repo Russianranger/Triptych-Triumvirate -source-ref main -source-commit <sha> \
 //	    -component-version perl=5.24.4.1 -component-version mariadb=12.3.3 ...
 //	packtool verify -dir dist
+//	packtool deps -dir <staged server folder> [-system C:\Windows\System32] [-copy-from <dir>]... [-runtime-dir <dir>]...
 //
 // Component files are recognised by name: server-*.zip, maps-*.zip,
 // quests-*.zip, client-*.zip, perl-*.zip, mariadb-*.zip, symbols-*.zip and
@@ -13,6 +14,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"debug/pe"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -140,9 +142,177 @@ func verify(dir string) error {
 	return nil
 }
 
+// shipped lists DLLs that are not part of Windows and must sit next to the
+// programs: the Visual C++ runtime is often missing on a home PC.
+func shipped(name string) bool {
+	n := strings.ToLower(name)
+	for _, p := range []string{"msvcp1", "vcruntime1", "concrt1", "vccorlib1", "vcomp1", "msvcr1"} {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// missingDLL is an import that will not be found on another PC.
+type missingDLL struct {
+	bin, lib string
+	shipped  bool // part of the Visual C++ runtime rather than Windows
+}
+
+func (m missingDLL) String() string {
+	if m.shipped {
+		return fmt.Sprintf("%s needs %s, which is not in Windows and is not next to it", m.bin, m.lib)
+	}
+	return fmt.Sprintf("%s needs %s, which is missing", m.bin, m.lib)
+}
+
+// scan lists the imports of the programs and DLLs in dir that are neither next
+// to them nor (when system is set) in Windows.
+func scan(dir, system string, runtimeDirs []string) ([]missingDLL, []string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	local := map[string]bool{}
+	for _, d := range runtimeDirs { // DLLs the launcher puts on PATH (Perl)
+		rs, _ := os.ReadDir(d)
+		for _, e := range rs {
+			if !e.IsDir() {
+				local[strings.ToLower(e.Name())] = true
+			}
+		}
+	}
+	var bins []string
+	for _, e := range entries {
+		n := strings.ToLower(e.Name())
+		if e.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(n, ".dll") {
+			local[n] = true
+		}
+		if strings.HasSuffix(n, ".exe") || strings.HasSuffix(n, ".dll") {
+			bins = append(bins, e.Name())
+		}
+	}
+	sort.Strings(bins)
+	var missing []missingDLL
+	var problems []string
+	for _, b := range bins {
+		f, err := pe.Open(filepath.Join(dir, b))
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", b, err))
+			continue
+		}
+		libs, err := importedDLLs(f)
+		f.Close()
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", b, err))
+			continue
+		}
+		for _, lib := range libs {
+			n := strings.ToLower(lib)
+			switch {
+			case local[n]:
+			case strings.HasPrefix(n, "api-ms-win-") || strings.HasPrefix(n, "ext-ms-win-"):
+			case shipped(n):
+				missing = append(missing, missingDLL{bin: b, lib: lib, shipped: true})
+			case system != "":
+				if _, err := os.Stat(filepath.Join(system, lib)); err != nil {
+					missing = append(missing, missingDLL{bin: b, lib: lib})
+				}
+			}
+		}
+	}
+	return missing, problems, nil
+}
+
+// importedDLLs lists the DLLs a PE file imports. (debug/pe's
+// ImportedLibraries is not implemented for PE files; ImportedSymbols returns
+// "symbol:dll" pairs.)
+func importedDLLs(f *pe.File) ([]string, error) {
+	syms, err := f.ImportedSymbols()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range syms {
+		i := strings.LastIndexByte(s, ':')
+		if i < 0 {
+			continue
+		}
+		lib := s[i+1:]
+		if !seen[strings.ToLower(lib)] {
+			seen[strings.ToLower(lib)] = true
+			out = append(out, lib)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// findIn looks for a file name, ignoring case, in the search folders.
+func findIn(search []string, name string) string {
+	for _, d := range search {
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.EqualFold(e.Name(), name) {
+				return filepath.Join(d, e.Name())
+			}
+		}
+	}
+	return ""
+}
+
+// deps checks that every DLL the programs in dir import can be found when the
+// folder is copied to another PC: next to them, or in Windows itself. With
+// copyFrom, missing DLLs (and what they import in turn) are copied in from
+// those folders first. It returns the names copied and the problems left.
+func deps(dir, system string, copyFrom, runtimeDirs []string) (copied, problems []string, err error) {
+	for round := 0; round < 20; round++ {
+		missing, other, err := scan(dir, system, runtimeDirs)
+		if err != nil {
+			return copied, nil, err
+		}
+		progress := false
+		for _, m := range missing {
+			src := findIn(copyFrom, m.lib)
+			if src == "" {
+				continue
+			}
+			dst := filepath.Join(dir, filepath.Base(src))
+			if _, err := os.Stat(dst); err == nil {
+				continue
+			}
+			data, err := os.ReadFile(src)
+			if err != nil {
+				return copied, nil, err
+			}
+			if err := os.WriteFile(dst, data, 0o644); err != nil {
+				return copied, nil, err
+			}
+			copied = append(copied, filepath.Base(src))
+			progress = true
+		}
+		if !progress {
+			problems = other
+			for _, m := range missing {
+				problems = append(problems, m.String())
+			}
+			return copied, problems, nil
+		}
+	}
+	return copied, nil, errors.New("DLL dependencies did not settle")
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify [flags]")
+		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps [flags]")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
@@ -153,6 +323,10 @@ func main() {
 	srcRepo := fs.String("source-repo", "", "Triptych repository the server was built from")
 	srcRef := fs.String("source-ref", "", "branch or tag that was built")
 	srcCommit := fs.String("source-commit", "", "commit that was built")
+	system := fs.String("system", "", "Windows system folder to resolve other DLLs against (deps)")
+	var search, runtimes multiFlag
+	fs.Var(&search, "copy-from", "folder to copy missing DLLs from (deps, repeatable)")
+	fs.Var(&runtimes, "runtime-dir", "folder whose DLLs will be on PATH at run time, e.g. Perl's bin (deps, repeatable)")
 	var compVersions multiFlag
 	fs.Var(&compVersions, "component-version", "id=version for a component (repeatable)")
 	fs.Parse(os.Args[2:])
@@ -181,8 +355,20 @@ func main() {
 		if err := verify(*dir); err != nil {
 			fail(err)
 		}
+	case "deps":
+		copied, problems, err := deps(*dir, *system, search, runtimes)
+		if err != nil {
+			fail(err)
+		}
+		for _, c := range copied {
+			fmt.Println("copied", c)
+		}
+		if len(problems) > 0 {
+			fail(errors.New("missing DLLs:\n  " + strings.Join(problems, "\n  ")))
+		}
+		fmt.Println("every imported DLL is present")
 	default:
-		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify [flags]")
+		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps [flags]")
 		os.Exit(2)
 	}
 }

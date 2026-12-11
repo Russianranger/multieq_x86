@@ -142,11 +142,20 @@ jobs:
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'Strawberry' }) -join ';'
           cmake --build Build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: launcher/go.mod
+          cache: false
       - name: Stage server-${{ needs.resolve.outputs.version }}.zip
         shell: pwsh
         run: |
+          Push-Location launcher
+          go build -o ..\packtool.exe ./cmd/packtool
+          if ($LASTEXITCODE -ne 0) { throw 'building packtool failed' }
+          Pop-Location
           ./launcher/packaging/server/stage.ps1 -Source triptych -Build triptych/Release-NMS-Server/Build `
-            -Out dist -Version "${{ needs.resolve.outputs.version }}"
+            -Out dist -Version "${{ needs.resolve.outputs.version }}" -PackTool (Resolve-Path packtool.exe).Path `
+            -PerlBin "$env:PERL524/bin"
       - uses: actions/upload-artifact@v4
         with:
           name: pack-server

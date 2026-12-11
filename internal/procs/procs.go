@@ -144,6 +144,9 @@ func (p *Proc) Wait(ctx context.Context, timeout time.Duration) error {
 	select {
 	case <-p.done:
 		if p.err != nil {
+			if why := explainExit(p.cmd.ProcessState.ExitCode()); why != "" {
+				return fmt.Errorf("%s failed (%v: %s)", p.Name, p.err, why)
+			}
 			return fmt.Errorf("%s failed (%v)", p.Name, p.err)
 		}
 		return nil
@@ -168,6 +171,26 @@ func (p *Proc) Kill() {
 	}
 }
 
+// explainExit turns the Windows status codes a program most often dies with
+// into words.
+func explainExit(code int) string {
+	switch uint32(code) {
+	case 0xC0000135:
+		return "a DLL it needs is missing"
+	case 0xC000007B:
+		return "one of its DLLs is for the wrong kind of Windows (32/64-bit)"
+	case 0xC0000139:
+		return "one of its DLLs is the wrong version"
+	case 0xC0000005:
+		return "it crashed (access violation)"
+	case 0xC0000409:
+		return "it stopped itself after detecting an error (stack buffer overrun or abort)"
+	case 0xC00000FD:
+		return "it crashed (stack overflow)"
+	}
+	return ""
+}
+
 // ErrExited means a program quit while the launcher was waiting for it.
 var ErrExited = errors.New("program exited")
 
@@ -183,6 +206,9 @@ func WaitTCP(ctx context.Context, port int, timeout time.Duration, p *Proc) erro
 			return nil
 		}
 		if p != nil && p.Exited() {
+			if why := explainExit(p.ExitCode()); why != "" {
+				return fmt.Errorf("%s stopped while starting (%s): %w", p.Name, why, ErrExited)
+			}
 			return fmt.Errorf("%s stopped while starting (exit code %d): %w", p.Name, p.ExitCode(), ErrExited)
 		}
 		if time.Now().After(deadline) {

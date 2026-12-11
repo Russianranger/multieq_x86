@@ -89,6 +89,9 @@ func (m *Instance) WriteConfig() error {
 		"innodb_flush_log_at_trx_commit=2",
 		"",
 	}, "\r\n")
+	// [client] is read by every tool, and a tool stops on an option it does
+	// not know (mariadb-admin has no max-allowed-packet), so only the
+	// connection goes there and the rest in the groups of the tools that use it.
 	client := strings.Join([]string{
 		"# Written by MultiEQ.",
 		"[client]",
@@ -96,6 +99,10 @@ func (m *Instance) WriteConfig() error {
 		"password=" + m.RootPassword,
 		"host=127.0.0.1",
 		"port=" + strconv.Itoa(m.Port),
+		"[mysql]",
+		"default-character-set=utf8mb4",
+		"max-allowed-packet=1G",
+		"[mysqldump]",
 		"default-character-set=utf8mb4",
 		"max-allowed-packet=1G",
 		"",
@@ -205,18 +212,24 @@ func (m *Instance) Stop(ctx context.Context) error {
 	if m.proc.Exited() {
 		return nil
 	}
+	var adminErr error
 	if admin, err := m.adminExe(); err == nil {
-		p, err := procs.Start(procs.Spec{Name: "MariaDB shutdown", Path: admin, Dir: m.BinDir,
-			Args: []string{"--defaults-file=" + m.clientCnf(), "shutdown"}})
-		if err == nil {
-			_ = p.Wait(ctx, 2*time.Minute)
-		}
+		adminErr = m.run(ctx, 2*time.Minute, admin, []string{"shutdown"}, nil, nil, "mariadb-admin.log")
+	} else {
+		adminErr = err
+	}
+	wait := 2 * time.Minute
+	if adminErr != nil {
+		wait = 10 * time.Second
 	}
 	select {
 	case <-m.proc.Done():
 		return nil
-	case <-time.After(2 * time.Minute):
+	case <-time.After(wait):
 		m.proc.Kill()
+		if adminErr != nil {
+			return fmt.Errorf("the database was stopped without a clean shutdown (%v)", adminErr)
+		}
 		return errors.New("the database did not shut down in time and was stopped")
 	}
 }
