@@ -6,7 +6,8 @@ name: Server pack
 # launcher before it is published.
 #
 # Run it from the Actions tab ("Run workflow") to build a branch or tag of the
-# fork. Pushes to claude/** branches that touch the packaging build a test pack.
+# fork. Pushes to claude/** branches that touch the packaging or the code the
+# boot test runs build a test pack.
 
 on:
   workflow_dispatch:
@@ -27,6 +28,12 @@ on:
     paths:
       - 'packaging/**'
       - '.github/workflows/server-pack.yml'
+      # the code the boot test runs
+      - 'cmd/multieqctl/**'
+      - 'internal/launch/**'
+      - 'internal/mariadb/**'
+      - 'internal/eqemu/**'
+      - 'internal/procs/**'
 
 permissions:
   contents: read
