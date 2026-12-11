@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,10 +87,23 @@ func (l *Launcher) gameRunningIn(dir string) bool {
 	return false
 }
 
+// permissionHint explains the usual reason Windows refuses changes in the game
+// folder: it is under Program Files.
+func permissionHint(err error, dir string) error {
+	if err != nil && errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("Windows did not allow changes in %s (%w). Copy the EverQuest folder somewhere outside Program Files, "+
+			"for example C:\\Games\\EverQuest, and choose that folder with \"Game folder\"", dir, err)
+	}
+	return err
+}
+
 // prepareClientProgram patches eqgame.exe and copies the add-on files. It runs
 // before the server starts so a wrong game folder is reported quickly.
 func (l *Launcher) prepareClientProgram() error {
-	dir := l.Settings.ClientDir
+	return permissionHint(l.prepareClientProgramIn(l.Settings.ClientDir), l.Settings.ClientDir)
+}
+
+func (l *Launcher) prepareClientProgramIn(dir string) error {
 	cs := &l.installed.Client
 	if !strings.EqualFold(filepath.Clean(cs.Dir), filepath.Clean(dir)) {
 		cs.Dir = dir
@@ -138,7 +152,10 @@ func (l *Launcher) prepareClientProgram() error {
 // prepareClientData exports the spell and skill files from the database into
 // the game folder, points the game at this server and copies the card game data.
 func (l *Launcher) prepareClientData(ctx context.Context, force bool) error {
-	dir := l.Settings.ClientDir
+	return permissionHint(l.prepareClientDataIn(ctx, l.Settings.ClientDir, force), l.Settings.ClientDir)
+}
+
+func (l *Launcher) prepareClientDataIn(ctx context.Context, dir string, force bool) error {
 	cs := &l.installed.Client
 	led, err := l.ledger()
 	if err != nil {

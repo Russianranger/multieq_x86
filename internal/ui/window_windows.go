@@ -54,10 +54,11 @@ type Window struct {
 	l     *launch.Launcher
 	title string
 
-	hwnd, header, status, progress, launchBtn, info uintptr
-	stopBtn, folderBtn, logsBtn, moreBtn, log       uintptr
-	fonts                                           []uintptr
-	dpi                                             int
+	hwnd, header, status, progress, launchBtn uintptr
+	folderInfo, serverInfo                    uintptr
+	stopBtn, folderBtn, logsBtn, moreBtn, log uintptr
+	fonts                                     []uintptr
+	dpi                                       int
 
 	mu          sync.Mutex
 	pendingLogs []string
@@ -69,13 +70,14 @@ type Window struct {
 	launchErr   error
 
 	// UI-thread state
-	launching bool
-	stopping  bool
-	closing   bool
-	marquee   bool
-	cancel    context.CancelFunc
-	requests  chan pickRequest
-	lastInfo  string
+	launching  bool
+	stopping   bool
+	closing    bool
+	marquee    bool
+	cancel     context.CancelFunc
+	requests   chan pickRequest
+	lastFolder string
+	lastServer string
 }
 
 var current *Window
@@ -231,7 +233,8 @@ func (w *Window) createControls(inst uintptr) {
 	w.progress = w.child(inst, "msctls_progress32", "", pbsSmooth, 0, 16, 72, 568, 14, 0, normal)
 	show(w.progress, false)
 	w.launchBtn = w.child(inst, "BUTTON", "Launch", wsTabStop|bsDefPushButton, 0, 16, 98, 200, 54, idLaunch, big)
-	w.info = w.child(inst, "STATIC", "", ssLeft|ssNoPrefix|ssPathEllipsis, 0, 232, 100, 352, 50, 0, normal)
+	w.folderInfo = w.child(inst, "STATIC", "", ssLeft|ssNoPrefix|ssPathEllipsis, 0, 232, 104, 352, 20, 0, normal)
+	w.serverInfo = w.child(inst, "STATIC", "", ssLeft|ssNoPrefix|ssEndEllipsis, 0, 232, 128, 352, 20, 0, normal)
 	w.stopBtn = w.child(inst, "BUTTON", "Stop server", wsTabStop|bsPushButton, 0, 16, 166, 120, 28, idStop, normal)
 	w.folderBtn = w.child(inst, "BUTTON", "Game folder…", wsTabStop|bsPushButton, 0, 144, 166, 120, 28, idFolder, normal)
 	w.logsBtn = w.child(inst, "BUTTON", "Open logs", wsTabStop|bsPushButton, 0, 272, 166, 120, 28, idLogs, normal)
@@ -649,9 +652,14 @@ func (w *Window) refresh() {
 	case running:
 		server = "running"
 	}
-	info := "Game folder: " + orNone(w.l.ClientDir()) + "\r\nServer: " + server
-	if info != w.lastInfo {
-		setText(w.info, info)
-		w.lastInfo = info
+	folder := "Game folder: " + orNone(w.l.ClientDir())
+	if folder != w.lastFolder {
+		setText(w.folderInfo, folder)
+		w.lastFolder = folder
+	}
+	server = "Server: " + server
+	if server != w.lastServer {
+		setText(w.serverInfo, server)
+		w.lastServer = server
 	}
 }
