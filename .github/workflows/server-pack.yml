@@ -86,7 +86,7 @@ jobs:
             !/Release-NMS-Plugins/
       - name: Load pinned versions
         shell: bash
-        run: grep -E '^[A-Z_]+=' launcher/packaging/versions.env >> "$GITHUB_ENV"
+        run: grep -E '^[A-Z_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
       - name: Download Strawberry Perl ${{ env.PERL_VERSION }}
         shell: pwsh
         run: |
@@ -96,7 +96,7 @@ jobs:
             try { Invoke-WebRequest -Uri $u -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5; break } catch { Write-Warning "$u failed: $_" }
           }
           $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($sha -ne $env:PERL_SHA256) { throw "Strawberry Perl checksum mismatch: $sha" }
+          if ($sha -ne $env:PERL_SHA256.Trim().ToLower()) { throw "Strawberry Perl checksum mismatch: $sha" }
           7z x -y "-o$env:RUNNER_TEMP\sp" $zip | Out-Null
           if (-not (Test-Path "$env:RUNNER_TEMP\sp\perl\lib\CORE\libperl524.a")) { throw 'libperl524.a missing' }
           "PERL524=$($env:RUNNER_TEMP -replace '\\','/')/sp/perl" >> $env:GITHUB_ENV
@@ -160,7 +160,7 @@ jobs:
           sparse-checkout: Release-NMS-Client
       - name: Load pinned versions
         shell: bash
-        run: grep -E '^[A-Z_]+=' launcher/packaging/versions.env >> "$GITHUB_ENV"
+        run: grep -E '^[A-Z_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
       - uses: microsoft/setup-msbuild@v2
       - name: Build
         working-directory: triptych/Release-NMS-Client
@@ -234,7 +234,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          grep -E '^[A-Z_]+=' packaging/versions.env > versions.sh
+          grep -E '^[A-Z_]+=' packaging/versions.env | tr -d '\r' > versions.sh
           source versions.sh
           go run ./cmd/packtool manifest -dir dist -version "${{ needs.resolve.outputs.version }}" -channel "$CHANNEL" \
             -source-repo "$TRIPTYCH_REPO" -source-ref "$TRIPTYCH_REF" -source-commit "${{ needs.resolve.outputs.commit }}" \

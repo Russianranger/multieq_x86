@@ -1,0 +1,9 @@
+* text=auto
+*.go text eol=lf
+*.sh text eol=lf
+*.env text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.ps1 text eol=crlf
+# Test fixtures are compared byte for byte.
+internal/**/testdata/** -text
