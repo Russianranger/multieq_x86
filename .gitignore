@@ -1,0 +1,17 @@
+# Build output
+/dist/
+/bin/
+*.exe
+*.test
+*.out
+
+# Local scratch
+/tmp/
+*.log
+
+# Editors
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
