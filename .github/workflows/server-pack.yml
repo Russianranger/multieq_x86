@@ -114,12 +114,24 @@ jobs:
           # Keep the runner's own (newer) Strawberry Perl out of the build:
           # the server must link the same Perl the pack ships.
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'Strawberry' }) -join ';'
-          cmake -S . -B Build -G "Visual Studio 17 2022" -A x64 `
-            -DEQEMU_BUILD_LOGIN=ON `
-            "-DPERL_EXECUTABLE=$env:PERL524/bin/perl.exe" `
-            "-DPERL_INCLUDE_PATH=$env:PERL524/lib/CORE" `
-            "-DPERL_LIBRARY=$env:PERL524/lib/CORE/libperl524.a"
-          if ($LASTEXITCODE -ne 0) { throw 'cmake configure failed' }
+          $cmakeArgs = @('-S', '.', '-B', 'Build', '-G', 'Visual Studio 17 2022', '-A', 'x64',
+            '-DEQEMU_BUILD_LOGIN=ON',
+            "-DPERL_EXECUTABLE=$env:PERL524/bin/perl.exe",
+            "-DPERL_INCLUDE_PATH=$env:PERL524/lib/CORE",
+            "-DPERL_LIBRARY=$env:PERL524/lib/CORE/libperl524.a")
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) {
+            # zone/CMakeLists.txt adds ${LUA_INCLUDE_DIR} (from FindLua51) to lua_zone's
+            # include path even when only LuaJIT is found, which stops the generate
+            # step on a machine without a separate Lua 5.1. LuaJIT's headers are the
+            # Lua 5.1 API, so point it there and configure again.
+            $m = Select-String -Path Build\CMakeCache.txt -Pattern '^LUAJIT_INCLUDE_DIR:PATH=(.+)$'
+            if (-not $m) { throw 'cmake configure failed' }
+            $lj = $m.Matches[0].Groups[1].Value
+            Write-Host "::warning::Configure failed; retrying with LUA_INCLUDE_DIR=$lj (LuaJIT headers)"
+            cmake @cmakeArgs "-DLUA_INCLUDE_DIR=$lj"
+            if ($LASTEXITCODE -ne 0) { throw 'cmake configure failed' }
+          }
           $cache = Get-Content Build\CMakeCache.txt | Select-String -Pattern '^PERL_(LIBRARY|INCLUDE_PATH)'
           $cache | Out-String | Write-Host
           if (($cache | Out-String) -notmatch 'libperl524') { throw 'the build is not using Perl 5.24' }
