@@ -86,7 +86,7 @@ jobs:
             !/Release-NMS-Plugins/
       - name: Load pinned versions
         shell: bash
-        run: grep -E '^[A-Z_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
+        run: grep -E '^[A-Z0-9_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
       - name: Download Strawberry Perl ${{ env.PERL_VERSION }}
         shell: pwsh
         run: |
@@ -160,7 +160,7 @@ jobs:
           sparse-checkout: Release-NMS-Client
       - name: Load pinned versions
         shell: bash
-        run: grep -E '^[A-Z_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
+        run: grep -E '^[A-Z0-9_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
       - uses: microsoft/setup-msbuild@v2
       - name: Build
         working-directory: triptych/Release-NMS-Client
@@ -234,7 +234,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          grep -E '^[A-Z_]+=' packaging/versions.env | tr -d '\r' > versions.sh
+          grep -E '^[A-Z0-9_]+=' packaging/versions.env | tr -d '\r' > versions.sh
           source versions.sh
           go run ./cmd/packtool manifest -dir dist -version "${{ needs.resolve.outputs.version }}" -channel "$CHANNEL" \
             -source-repo "$TRIPTYCH_REPO" -source-ref "$TRIPTYCH_REF" -source-commit "${{ needs.resolve.outputs.commit }}" \
@@ -290,7 +290,7 @@ jobs:
           COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
           set -euo pipefail
-          source <(grep -E '^[A-Z_]+=' packaging/versions.env)
+          source <(grep -E '^[A-Z0-9_]+=' packaging/versions.env)
           pre=()
           if [ "$CHANNEL" != "stable" ]; then pre=(--prerelease); fi
           cat > notes.md <<EOF
