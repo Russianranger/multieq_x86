@@ -54,6 +54,7 @@ jobs:
     outputs:
       commit: ${{ steps.r.outputs.commit }}
       version: ${{ steps.r.outputs.version }}
+      filever: ${{ steps.r.outputs.filever }}
     steps:
       - id: r
         run: |
@@ -68,6 +69,7 @@ jobs:
           version="server-$(date -u +%Y%m%d)-${GITHUB_RUN_NUMBER}-${commit:0:7}"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "filever=${version#server-}" >> "$GITHUB_OUTPUT"   # server-<filever>.zip, maps-<filever>.zip, ...
           echo "Building **$TRIPTYCH_REPO** \`$ref\` = \`$commit\` as **$version** ($CHANNEL)" >> "$GITHUB_STEP_SUMMARY"
 
   build-server:
@@ -146,7 +148,7 @@ jobs:
         with:
           go-version-file: launcher/go.mod
           cache: false
-      - name: Stage server-${{ needs.resolve.outputs.version }}.zip
+      - name: Stage server-${{ needs.resolve.outputs.filever }}.zip
         shell: pwsh
         run: |
           Push-Location launcher
@@ -154,7 +156,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'building packtool failed' }
           Pop-Location
           ./launcher/packaging/server/stage.ps1 -Source triptych -Build triptych/Release-NMS-Server/Build `
-            -Out dist -Version "${{ needs.resolve.outputs.version }}" -PackTool (Resolve-Path packtool.exe).Path `
+            -Out dist -Version "${{ needs.resolve.outputs.filever }}" -PackTool (Resolve-Path packtool.exe).Path `
             -PerlBin "$env:PERL524/bin"
       - uses: actions/upload-artifact@v4
         with:
@@ -193,9 +195,9 @@ jobs:
       - name: Build
         working-directory: triptych/Release-NMS-Client
         run: msbuild eqgame_dll.sln /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=${{ env.CLIENT_SDK }} /m /v:m /nologo
-      - name: Stage client-${{ needs.resolve.outputs.version }}.zip
+      - name: Stage client-${{ needs.resolve.outputs.filever }}.zip
         shell: pwsh
-        run: ./launcher/packaging/client/stage.ps1 -Source triptych -Out dist -Version "${{ needs.resolve.outputs.version }}"
+        run: ./launcher/packaging/client/stage.ps1 -Source triptych -Out dist -Version "${{ needs.resolve.outputs.filever }}"
       - uses: actions/upload-artifact@v4
         with:
           name: pack-client
@@ -220,7 +222,7 @@ jobs:
             Release-NMS-Server/maps
             Release-NMS-Quests
             Release-NMS-Plugins
-      - run: bash launcher/packaging/content/content.sh triptych dist "${{ needs.resolve.outputs.version }}"
+      - run: bash launcher/packaging/content/content.sh triptych dist "${{ needs.resolve.outputs.filever }}"
       - uses: actions/upload-artifact@v4
         with:
           name: pack-content
