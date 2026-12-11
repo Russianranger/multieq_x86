@@ -198,8 +198,19 @@ func (l *Launcher) Launch(ctx context.Context, opts Options) (err error) {
 	l.opts = opts
 
 	if l.ServersRunning() {
+		// The server is up: open another game window, preparing the game
+		// folder first in case it was changed meanwhile.
 		if opts.NoClient {
 			return nil
+		}
+		if err := l.ensureClientDir(); err != nil {
+			return err
+		}
+		if err := l.prepareClientProgram(); err != nil {
+			return err
+		}
+		if err := l.prepareClientData(ctx, false); err != nil {
+			return err
 		}
 		return l.startGame()
 	}

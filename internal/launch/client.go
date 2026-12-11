@@ -49,9 +49,18 @@ func (l *Launcher) ensureClientDir() error {
 		roots = DefaultClientSearchRoots()
 	}
 	found := eqclient.FindClients(roots)
+	var rof2 []string
+	for _, d := range found {
+		if eqclient.IsRoF2(d) {
+			rof2 = append(rof2, d)
+		}
+	}
+	if len(rof2) > 0 {
+		found = rof2 // other EverQuest versions cannot play on this server
+	}
 	var dir string
-	if len(found) == 1 && l.Settings.ClientDir == "" {
-		dir = found[0]
+	if len(rof2) == 1 && l.Settings.ClientDir == "" {
+		dir = rof2[0]
 		l.logf("Found the game in %s.", dir)
 	} else {
 		dir = l.UI.PickClientFolder(found)
@@ -110,12 +119,16 @@ func (l *Launcher) prepareClientProgramIn(dir string) error {
 		cs.ExePatchedSHA, cs.OverlaySHA, cs.ExportedFor, cs.EqhostTarget = "", "", "", ""
 		cs.LoNDataCopied, cs.XMLWarningFixed = false, false
 	}
-	if l.gameRunningIn(dir) {
-		return fmt.Errorf("EverQuest is already running from %s. Close it and press Launch again", dir)
-	}
 	led, err := l.ledger()
 	if err != nil {
 		return err
+	}
+	needs, err := eqclient.ExeNeedsWork(dir)
+	if err != nil {
+		return err
+	}
+	if needs && l.gameRunningIn(dir) {
+		return fmt.Errorf("EverQuest is running from %s and its eqgame.exe still needs preparing. Close it and press Launch again", dir)
 	}
 	res, err := eqclient.PrepareExe(dir, led)
 	if err != nil {

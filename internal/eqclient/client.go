@@ -74,6 +74,44 @@ func FindClients(roots []string) []string {
 	return found
 }
 
+// ExeNeedsWork reports whether PrepareExe would change eqgame.exe.
+func ExeNeedsWork(clientDir string) (bool, error) {
+	buf, err := os.ReadFile(filepath.Join(clientDir, ExeName))
+	if err != nil {
+		return false, err
+	}
+	if spellbook.MD5(buf) == spellbook.MD5Patched4GB {
+		return false, nil
+	}
+	hasBook, err := spellbook.HasSpellbookSection(buf)
+	if err != nil {
+		return false, explainRefusal(err)
+	}
+	if hasBook {
+		laa, _ := spellbook.HasLAA(buf)
+		return !laa, nil
+	}
+	return true, nil
+}
+
+// IsRoF2 reports whether dir holds the RoF2 eqgame.exe the spell book patch
+// is made for (patched already or not).
+func IsRoF2(dir string) bool {
+	buf, err := os.ReadFile(filepath.Join(dir, ExeName))
+	if err != nil {
+		return false
+	}
+	if has, err := spellbook.HasSpellbookSection(buf); err == nil && has {
+		return true
+	}
+	table, err := spellbook.Table()
+	if err != nil {
+		return false
+	}
+	_, err = spellbook.Build(buf, table, false)
+	return err == nil
+}
+
 // ExeResult describes what PrepareExe did.
 type ExeResult struct {
 	Changed bool

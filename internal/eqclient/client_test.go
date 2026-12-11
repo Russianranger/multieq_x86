@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Russianranger/multieq_x86/internal/spellbook/spellbooktest"
 )
 
 func write(t *testing.T, p, body string) {
@@ -150,5 +152,46 @@ func TestPrepareExeRefusesUnknownExe(t *testing.T) {
 	}
 	if len(l.Entries) != 0 {
 		t.Fatal("a refused exe must not be touched")
+	}
+}
+
+func TestIsRoF2AndPrepareExe(t *testing.T) {
+	client := fakeClient(t)
+	if IsRoF2(client) {
+		t.Fatal("a non-RoF2 exe was accepted")
+	}
+	exe, err := spellbooktest.SyntheticExe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(client, ExeName), exe, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !IsRoF2(client) {
+		t.Fatal("RoF2 exe not recognised")
+	}
+	if needs, err := ExeNeedsWork(client); err != nil || !needs {
+		t.Fatalf("ExeNeedsWork = %v, %v", needs, err)
+	}
+	l, _ := OpenLedger(t.TempDir())
+	res, err := PrepareExe(client, l)
+	if err != nil || !res.Changed {
+		t.Fatalf("PrepareExe = %+v, %v", res, err)
+	}
+	if needs, _ := ExeNeedsWork(client); needs {
+		t.Fatal("patched exe still needs work")
+	}
+	if !IsRoF2(client) {
+		t.Fatal("patched exe not recognised")
+	}
+	if res, err := PrepareExe(client, l); err != nil || res.Changed {
+		t.Fatalf("second PrepareExe = %+v, %v", res, err)
+	}
+	if _, _, err := l.Restore(client); err != nil {
+		t.Fatal(err)
+	}
+	back, _ := os.ReadFile(filepath.Join(client, ExeName))
+	if string(back) != string(exe) {
+		t.Fatal("restore did not bring back the original exe")
 	}
 }
