@@ -32,8 +32,13 @@ foreach ($e in $required) {
     if (-not (Test-Path (Join-Path $stage $e))) { throw "the build did not produce $e" }
 }
 
-# DLLs: vcpkg's runtime DLLs and the Visual C++ runtime, as far as imported.
+# DLLs: libraries the build made outside bin\Release (zlib-ng1.dll is built
+# from source into its own folder), vcpkg's runtime DLLs and the Visual C++
+# runtime, as far as imported.
 $copyFrom = @()
+$copyFrom += Get-ChildItem $Build -Recurse -Filter *.dll -File |
+    Where-Object { $_.DirectoryName -ne (Resolve-Path $bin).Path } |
+    ForEach-Object DirectoryName | Sort-Object -Unique
 $copyFrom += Get-ChildItem (Join-Path $srv 'vcpkg') -Directory -Recurse -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -match '\\installed\\x64-windows\\bin$' } | ForEach-Object FullName
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

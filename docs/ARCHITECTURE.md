@@ -25,7 +25,7 @@ component:
 
 | Component | File | Unpacked to | Notes |
 | --- | --- | --- | --- |
-| server | `server-<v>.zip` | `server\` | programs, DLLs, opcode files, `plugin.pl`, config examples |
+| server | `server-<v>.zip` | `server\` | programs, their DLLs (vcpkg dependencies and the Visual C++ runtime, checked by `packtool deps`), opcode files, `plugin.pl`, config examples |
 | maps | `maps-<v>.zip` | `server\maps\` | about 1 GB |
 | quests | `quests-<v>.zip` | `server\quests\` | `Release-NMS-Quests` plus `Release-NMS-Plugins` as `quests\plugins` |
 | client | `client-<v>.zip` | `runtime\client\`, then the game folder | `dinput8.dll` and `ClientFiles` |

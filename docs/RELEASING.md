@@ -13,7 +13,9 @@ Server packs are built by **Actions → Server pack → Run workflow**:
 The run takes about an hour and a half:
 
 1. *Build the server* compiles the fork with MSVC on `windows-2022` against the
-   pinned Strawberry Perl 5.24.4.1 (the runner's own Perl is kept out).
+   pinned Strawberry Perl 5.24.4.1 (the runner's own Perl is kept out). Staging
+   checks every DLL the programs import and copies in the vcpkg ones and the
+   Visual C++ runtime, so the pack runs on a PC without Visual Studio.
 2. *Build the client add-on* compiles `dinput8.dll` (Win32, v143).
 3. *Package maps and quests* and *Package Perl, MariaDB and the world
    database* run in parallel on Linux. Every download is checked against
@@ -52,3 +54,16 @@ Azure Trusted Signing, and a signing step in `launcher.yml`.
 1. Run *Server pack* with channel `stable`.
 2. Tag `launcher-v0.1.0`.
 3. Send the `MultiEQ.exe` link.
+
+## Known issues in the inputs
+
+- The fork's `zone/CMakeLists.txt` (since 8dd1cd0c) adds `${LUA_INCLUDE_DIR}`
+  to `lua_zone` unconditionally. That variable comes from `FindLua51`, so on a
+  machine with only LuaJIT (the vcpkg export) CMake stops at the generate
+  step. The workflow retries the configure with `LUA_INCLUDE_DIR` set to the
+  LuaJIT headers. A fix in the fork would be to add only
+  `${LUA_LIBRARY_INCLUDE}`, or to guard the line with `IF(LUA_INCLUDE_DIR)`.
+- `release-peq.sql` (upstream `release-2026-12-01`) has a header comment split
+  over several lines, leaving bare lines (`` ` ``, `release_peq`, `` ` ``, `)`)
+  before the first statement, twice. `mysql < release-peq.sql` fails on them;
+  the launcher drops them while importing.
