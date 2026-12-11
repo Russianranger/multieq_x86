@@ -1,0 +1,379 @@
+// packtool writes and checks the manifest.json of a server pack. CI uses it
+// after the build jobs have put every component zip in one folder.
+//
+//	packtool manifest -dir dist -version server-20261211-12-8dd1cd0 \
+//	    -source-repo Russianranger/Triptych-Triumvirate -source-ref main -source-commit <sha> \
+//	    -component-version perl=5.24.4.1 -component-version mariadb=12.3.3 ...
+//	packtool verify -dir dist
+//	packtool deps -dir <staged server folder> [-system C:\Windows\System32] [-copy-from <dir>]... [-runtime-dir <dir>]...
+//
+// Component files are recognised by name: server-*.zip, maps-*.zip,
+// quests-*.zip, client-*.zip, perl-*.zip, mariadb-*.zip, symbols-*.zip and
+// release-peq*.zip (the world database).
+package main
+
+import (
+	"crypto/sha256"
+	"debug/pe"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Russianranger/multieq_x86/internal/pack"
+)
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+// componentFor maps a file name to its component id.
+func componentFor(name string) (string, bool) {
+	lower := strings.ToLower(name)
+	if !strings.HasSuffix(lower, ".zip") {
+		return "", false
+	}
+	if strings.HasPrefix(lower, "release-peq") {
+		return pack.CompDatabase, true
+	}
+	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompSymbols} {
+		if strings.HasPrefix(lower, id+"-") {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+func sha256File(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// buildManifest scans dir and returns the manifest for its component files.
+func buildManifest(dir, version, channel, name string, src pack.Source, versions map[string]string, now time.Time) (*pack.Manifest, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	m := &pack.Manifest{
+		Schema: pack.SchemaVersion, Name: name, Version: version, Channel: channel,
+		CreatedAt: now.UTC().Format(time.RFC3339), Source: src,
+	}
+	m.Server.LoginPort = 5999
+	m.Server.WorldDB = "release_peq"
+	m.Server.ZoneLauncher = "peq"
+	seen := map[string]string{}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		id, ok := componentFor(e.Name())
+		if !ok {
+			continue
+		}
+		if prev, dup := seen[id]; dup {
+			return nil, fmt.Errorf("two files for component %s: %s and %s", id, prev, e.Name())
+		}
+		seen[id] = e.Name()
+		sum, size, err := sha256File(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		v := versions[id]
+		if v == "" {
+			v = version
+		}
+		m.Components = append(m.Components, pack.Component{
+			ID: id, File: e.Name(), Version: v, SHA256: sum, Size: size, Optional: id == pack.CompSymbols,
+		})
+	}
+	order := map[string]int{}
+	for i, id := range append(append([]string{}, pack.RequiredComponents...), pack.CompSymbols) {
+		order[id] = i
+	}
+	sort.Slice(m.Components, func(i, j int) bool { return order[m.Components[i].ID] < order[m.Components[j].ID] })
+	data, err := m.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	return pack.Parse(data) // validates
+}
+
+// verify checks every component file in dir against dir/manifest.json.
+func verify(dir string) error {
+	data, err := os.ReadFile(filepath.Join(dir, pack.ManifestFile))
+	if err != nil {
+		return err
+	}
+	m, err := pack.Parse(data)
+	if err != nil {
+		return err
+	}
+	var problems []string
+	for _, c := range m.Components {
+		sum, size, err := sha256File(filepath.Join(dir, c.File))
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("%s: %v", c.File, err))
+		case sum != c.SHA256 || size != c.Size:
+			problems = append(problems, fmt.Sprintf("%s does not match the manifest", c.File))
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	fmt.Printf("%s: %d components verified\n", m.Version, len(m.Components))
+	return nil
+}
+
+// shipped lists DLLs that are not part of Windows and must sit next to the
+// programs: the Visual C++ runtime is often missing on a home PC.
+func shipped(name string) bool {
+	n := strings.ToLower(name)
+	for _, p := range []string{"msvcp1", "vcruntime1", "concrt1", "vccorlib1", "vcomp1", "msvcr1"} {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// missingDLL is an import that will not be found on another PC.
+type missingDLL struct {
+	bin, lib string
+	shipped  bool // part of the Visual C++ runtime rather than Windows
+}
+
+func (m missingDLL) String() string {
+	if m.shipped {
+		return fmt.Sprintf("%s needs %s, which is not in Windows and is not next to it", m.bin, m.lib)
+	}
+	return fmt.Sprintf("%s needs %s, which is missing", m.bin, m.lib)
+}
+
+// scan lists the imports of the programs and DLLs in dir that are neither next
+// to them nor (when system is set) in Windows.
+func scan(dir, system string, runtimeDirs []string) ([]missingDLL, []string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	local := map[string]bool{}
+	for _, d := range runtimeDirs { // DLLs the launcher puts on PATH (Perl)
+		rs, _ := os.ReadDir(d)
+		for _, e := range rs {
+			if !e.IsDir() {
+				local[strings.ToLower(e.Name())] = true
+			}
+		}
+	}
+	var bins []string
+	for _, e := range entries {
+		n := strings.ToLower(e.Name())
+		if e.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(n, ".dll") {
+			local[n] = true
+		}
+		if strings.HasSuffix(n, ".exe") || strings.HasSuffix(n, ".dll") {
+			bins = append(bins, e.Name())
+		}
+	}
+	sort.Strings(bins)
+	var missing []missingDLL
+	var problems []string
+	for _, b := range bins {
+		f, err := pe.Open(filepath.Join(dir, b))
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", b, err))
+			continue
+		}
+		libs, err := importedDLLs(f)
+		f.Close()
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", b, err))
+			continue
+		}
+		for _, lib := range libs {
+			n := strings.ToLower(lib)
+			switch {
+			case local[n]:
+			case strings.HasPrefix(n, "api-ms-win-") || strings.HasPrefix(n, "ext-ms-win-"):
+			case shipped(n):
+				missing = append(missing, missingDLL{bin: b, lib: lib, shipped: true})
+			case system != "":
+				if _, err := os.Stat(filepath.Join(system, lib)); err != nil {
+					missing = append(missing, missingDLL{bin: b, lib: lib})
+				}
+			}
+		}
+	}
+	return missing, problems, nil
+}
+
+// importedDLLs lists the DLLs a PE file imports. (debug/pe's
+// ImportedLibraries is not implemented for PE files; ImportedSymbols returns
+// "symbol:dll" pairs.)
+func importedDLLs(f *pe.File) ([]string, error) {
+	syms, err := f.ImportedSymbols()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range syms {
+		i := strings.LastIndexByte(s, ':')
+		if i < 0 {
+			continue
+		}
+		lib := s[i+1:]
+		if !seen[strings.ToLower(lib)] {
+			seen[strings.ToLower(lib)] = true
+			out = append(out, lib)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// findIn looks for a file name, ignoring case, in the search folders.
+func findIn(search []string, name string) string {
+	for _, d := range search {
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.EqualFold(e.Name(), name) {
+				return filepath.Join(d, e.Name())
+			}
+		}
+	}
+	return ""
+}
+
+// deps checks that every DLL the programs in dir import can be found when the
+// folder is copied to another PC: next to them, or in Windows itself. With
+// copyFrom, missing DLLs (and what they import in turn) are copied in from
+// those folders first. It returns the names copied and the problems left.
+func deps(dir, system string, copyFrom, runtimeDirs []string) (copied, problems []string, err error) {
+	for round := 0; round < 20; round++ {
+		missing, other, err := scan(dir, system, runtimeDirs)
+		if err != nil {
+			return copied, nil, err
+		}
+		progress := false
+		for _, m := range missing {
+			src := findIn(copyFrom, m.lib)
+			if src == "" {
+				continue
+			}
+			dst := filepath.Join(dir, filepath.Base(src))
+			if _, err := os.Stat(dst); err == nil {
+				continue
+			}
+			data, err := os.ReadFile(src)
+			if err != nil {
+				return copied, nil, err
+			}
+			if err := os.WriteFile(dst, data, 0o644); err != nil {
+				return copied, nil, err
+			}
+			copied = append(copied, filepath.Base(src))
+			progress = true
+		}
+		if !progress {
+			problems = other
+			for _, m := range missing {
+				problems = append(problems, m.String())
+			}
+			return copied, problems, nil
+		}
+	}
+	return copied, nil, errors.New("DLL dependencies did not settle")
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps [flags]")
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+	dir := fs.String("dir", "dist", "folder with the component zips")
+	version := fs.String("version", "", "pack version (the release tag)")
+	channel := fs.String("channel", "test", "test or stable")
+	name := fs.String("name", "Triptych Triumvirate", "display name")
+	srcRepo := fs.String("source-repo", "", "Triptych repository the server was built from")
+	srcRef := fs.String("source-ref", "", "branch or tag that was built")
+	srcCommit := fs.String("source-commit", "", "commit that was built")
+	system := fs.String("system", "", "Windows system folder to resolve other DLLs against (deps)")
+	var search, runtimes multiFlag
+	fs.Var(&search, "copy-from", "folder to copy missing DLLs from (deps, repeatable)")
+	fs.Var(&runtimes, "runtime-dir", "folder whose DLLs will be on PATH at run time, e.g. Perl's bin (deps, repeatable)")
+	var compVersions multiFlag
+	fs.Var(&compVersions, "component-version", "id=version for a component (repeatable)")
+	fs.Parse(os.Args[2:])
+
+	switch os.Args[1] {
+	case "manifest":
+		versions := map[string]string{}
+		for _, kv := range compVersions {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				fail(fmt.Errorf("bad -component-version %q", kv))
+			}
+			versions[k] = v
+		}
+		m, err := buildManifest(*dir, *version, *channel, *name,
+			pack.Source{Repo: *srcRepo, Ref: *srcRef, Commit: *srcCommit}, versions, time.Now())
+		if err != nil {
+			fail(err)
+		}
+		data, _ := m.Marshal()
+		if err := os.WriteFile(filepath.Join(*dir, pack.ManifestFile), data, 0o644); err != nil {
+			fail(err)
+		}
+		os.Stdout.Write(data)
+	case "verify":
+		if err := verify(*dir); err != nil {
+			fail(err)
+		}
+	case "deps":
+		copied, problems, err := deps(*dir, *system, search, runtimes)
+		if err != nil {
+			fail(err)
+		}
+		for _, c := range copied {
+			fmt.Println("copied", c)
+		}
+		if len(problems) > 0 {
+			fail(errors.New("missing DLLs:\n  " + strings.Join(problems, "\n  ")))
+		}
+		fmt.Println("every imported DLL is present")
+	default:
+		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps [flags]")
+		os.Exit(2)
+	}
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "packtool:", err)
+	os.Exit(1)
+}

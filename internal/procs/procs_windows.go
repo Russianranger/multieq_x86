@@ -1,0 +1,310 @@
+//go:build windows
+
+package procs
+
+import (
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	kernel32                       = syscall.NewLazyDLL("kernel32.dll")
+	iphlpapi                       = syscall.NewLazyDLL("iphlpapi.dll")
+	procCreateJobObjectW           = kernel32.NewProc("CreateJobObjectW")
+	procSetInformationJobObject    = kernel32.NewProc("SetInformationJobObject")
+	procAssignProcessToJobObject   = kernel32.NewProc("AssignProcessToJobObject")
+	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
+	procGetDiskFreeSpaceExW        = kernel32.NewProc("GetDiskFreeSpaceExW")
+	procGetExtendedTcpTable        = iphlpapi.NewProc("GetExtendedTcpTable")
+	procGetExtendedUdpTable        = iphlpapi.NewProc("GetExtendedUdpTable")
+)
+
+const (
+	jobObjectExtendedLimitInformationClass = 9
+	jobObjectLimitBreakawayOK              = 0x00000800
+	jobObjectLimitKillOnJobClose           = 0x00002000
+	createNoWindow                         = 0x08000000
+	createBreakawayFromJob                 = 0x01000000
+	processTerminate                       = 0x0001
+	processSetQuota                        = 0x0100
+	processQueryLimitedInformation         = 0x1000
+	errorInsufficientBuffer                = 122
+	afInet                                 = 2
+	tcpTableOwnerPIDListener               = 3
+	udpTableOwnerPID                       = 1
+)
+
+type jobBasicLimits struct {
+	PerProcessUserTimeLimit int64
+	PerJobUserTimeLimit     int64
+	LimitFlags              uint32
+	MinimumWorkingSetSize   uintptr
+	MaximumWorkingSetSize   uintptr
+	ActiveProcessLimit      uint32
+	Affinity                uintptr
+	PriorityClass           uint32
+	SchedulingClass         uint32
+}
+
+type ioCounters struct {
+	ReadOperationCount, WriteOperationCount, OtherOperationCount uint64
+	ReadTransferCount, WriteTransferCount, OtherTransferCount    uint64
+}
+
+type jobExtendedLimits struct {
+	BasicLimitInformation jobBasicLimits
+	IoInfo                ioCounters
+	ProcessMemoryLimit    uintptr
+	JobMemoryLimit        uintptr
+	PeakProcessMemoryUsed uintptr
+	PeakJobMemoryUsed     uintptr
+}
+
+var (
+	jobOnce    sync.Once
+	job        syscall.Handle
+	jobSelf    bool // the launcher itself is in the job, so children join automatically
+	jobInitErr error
+)
+
+// Init puts the launcher in a job object that kills every server program when
+// the launcher exits, even if it crashes. Call it once at startup. The game is
+// started outside the job (see Spec.Visible).
+func Init() error {
+	jobOnce.Do(func() {
+		h, _, err := procCreateJobObjectW.Call(0, 0)
+		if h == 0 {
+			jobInitErr = err
+			return
+		}
+		job = syscall.Handle(h)
+		var info jobExtendedLimits
+		info.BasicLimitInformation.LimitFlags = jobObjectLimitKillOnJobClose | jobObjectLimitBreakawayOK
+		r, _, err := procSetInformationJobObject.Call(uintptr(job), jobObjectExtendedLimitInformationClass,
+			uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info))
+		if r == 0 {
+			syscall.CloseHandle(job)
+			job = 0
+			jobInitErr = err
+			return
+		}
+		self, _ := syscall.GetCurrentProcess()
+		if r, _, _ := procAssignProcessToJobObject.Call(uintptr(job), uintptr(self)); r != 0 {
+			jobSelf = true
+		}
+	})
+	return jobInitErr
+}
+
+func sysProcAttr(visible bool) *syscall.SysProcAttr {
+	if visible {
+		flags := uint32(0)
+		if jobSelf {
+			flags |= createBreakawayFromJob
+		}
+		return &syscall.SysProcAttr{CreationFlags: flags}
+	}
+	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
+}
+
+func startCmd(cmd *exec.Cmd, visible bool) (*exec.Cmd, error) {
+	err := cmd.Start()
+	if err != nil && visible && cmd.SysProcAttr != nil && cmd.SysProcAttr.CreationFlags&createBreakawayFromJob != 0 {
+		// An outer job may forbid breakaway; then the game simply stays in ours.
+		retry := exec.Command(cmd.Path, cmd.Args[1:]...)
+		retry.Dir, retry.Env = cmd.Dir, cmd.Env
+		retry.SysProcAttr = &syscall.SysProcAttr{}
+		if err2 := retry.Start(); err2 != nil {
+			return nil, err
+		}
+		return retry, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !visible && job != 0 && !jobSelf {
+		if h, e := syscall.OpenProcess(processSetQuota|processTerminate, false, uint32(cmd.Process.Pid)); e == nil {
+			procAssignProcessToJobObject.Call(uintptr(job), uintptr(h))
+			syscall.CloseHandle(h)
+		}
+	}
+	return cmd, nil
+}
+
+func imagePath(pid uint32) string {
+	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer syscall.CloseHandle(h)
+	buf := make([]uint16, 32768)
+	n := uint32(len(buf))
+	r, _, _ := procQueryFullProcessImageNameW.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)))
+	if r == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
+}
+
+// List returns running processes whose file name is one of names (all
+// processes when names is empty).
+func List(names []string) ([]ProcessInfo, error) {
+	want := map[string]bool{}
+	for _, n := range names {
+		want[strings.ToLower(n)] = true
+	}
+	snap, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.CloseHandle(snap)
+	var e syscall.ProcessEntry32
+	e.Size = uint32(unsafe.Sizeof(e))
+	var out []ProcessInfo
+	for err = syscall.Process32First(snap, &e); err == nil; err = syscall.Process32Next(snap, &e) {
+		name := syscall.UTF16ToString(e.ExeFile[:])
+		if len(want) > 0 && !want[strings.ToLower(name)] {
+			continue
+		}
+		out = append(out, ProcessInfo{PID: int(e.ProcessID), Name: name, Path: imagePath(e.ProcessID)})
+	}
+	return out, nil
+}
+
+func under(path, dir string) bool {
+	if path == "" || dir == "" {
+		return false
+	}
+	p := strings.ToLower(filepath.Clean(path))
+	d := strings.ToLower(filepath.Clean(dir)) + `\`
+	return strings.HasPrefix(p, d)
+}
+
+// KillUnder ends every process named in names whose executable lives inside
+// dir: programs left over from an earlier session. It never touches programs
+// elsewhere on the computer.
+func KillUnder(dir string, names []string) ([]ProcessInfo, error) {
+	procs, err := List(names)
+	if err != nil {
+		return nil, err
+	}
+	var killed []ProcessInfo
+	var errs []error
+	for _, p := range procs {
+		if !under(p.Path, dir) {
+			continue
+		}
+		h, err := syscall.OpenProcess(processTerminate|syscall.SYNCHRONIZE, false, uint32(p.PID))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := syscall.TerminateProcess(h, 1); err != nil {
+			errs = append(errs, err)
+		} else {
+			syscall.WaitForSingleObject(h, 10000)
+			killed = append(killed, p)
+		}
+		syscall.CloseHandle(h)
+	}
+	return killed, errors.Join(errs...)
+}
+
+func table(proc *syscall.LazyProc, class uintptr) ([]byte, error) {
+	if err := proc.Find(); err != nil {
+		return nil, err
+	}
+	var size uint32
+	for i := 0; i < 5; i++ {
+		var buf []byte
+		var r uintptr
+		if size == 0 {
+			r, _, _ = proc.Call(0, uintptr(unsafe.Pointer(&size)), 0, afInet, class, 0)
+		} else {
+			buf = make([]byte, size)
+			r, _, _ = proc.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, afInet, class, 0)
+		}
+		switch r {
+		case 0:
+			if buf == nil {
+				continue
+			}
+			return buf, nil
+		case errorInsufficientBuffer:
+			size += 4096
+			continue
+		default:
+			return nil, syscall.Errno(r)
+		}
+	}
+	return nil, errors.New("could not read the port table")
+}
+
+func ntohs(v uint32) int { return int((v&0xff)<<8 | (v>>8)&0xff) }
+
+// PortOwners returns which processes listen on the given IPv4 ports.
+func PortOwners(tcp, udp []int) ([]PortUse, error) {
+	wantT, wantU := map[int]bool{}, map[int]bool{}
+	for _, p := range tcp {
+		wantT[p] = true
+	}
+	for _, p := range udp {
+		wantU[p] = true
+	}
+	var out []PortUse
+	if len(tcp) > 0 {
+		buf, err := table(procGetExtendedTcpTable, tcpTableOwnerPIDListener)
+		if err != nil {
+			return nil, err
+		}
+		n := *(*uint32)(unsafe.Pointer(&buf[0]))
+		for i := uint32(0); i < n; i++ {
+			off := 4 + int(i)*24
+			if off+24 > len(buf) {
+				break
+			}
+			row := (*[6]uint32)(unsafe.Pointer(&buf[off]))
+			if port := ntohs(row[2]); wantT[port] {
+				out = append(out, PortUse{Port: port, Proto: "tcp", PID: int(row[5])})
+			}
+		}
+	}
+	if len(udp) > 0 {
+		buf, err := table(procGetExtendedUdpTable, udpTableOwnerPID)
+		if err != nil {
+			return nil, err
+		}
+		n := *(*uint32)(unsafe.Pointer(&buf[0]))
+		for i := uint32(0); i < n; i++ {
+			off := 4 + int(i)*12
+			if off+12 > len(buf) {
+				break
+			}
+			row := (*[3]uint32)(unsafe.Pointer(&buf[off]))
+			if port := ntohs(row[1]); wantU[port] {
+				out = append(out, PortUse{Port: port, Proto: "udp", PID: int(row[2])})
+			}
+		}
+	}
+	return out, nil
+}
+
+// FreeSpace returns the bytes available to the user on the drive holding path.
+func FreeSpace(path string) (uint64, error) {
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	var avail, total, free uint64
+	r, _, err := procGetDiskFreeSpaceExW.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&avail)),
+		uintptr(unsafe.Pointer(&total)), uintptr(unsafe.Pointer(&free)))
+	if r == 0 {
+		return 0, err
+	}
+	return avail, nil
+}

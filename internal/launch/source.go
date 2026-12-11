@@ -1,0 +1,166 @@
+package launch
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/Russianranger/multieq_x86/internal/buildinfo"
+	"github.com/Russianranger/multieq_x86/internal/fetch"
+	"github.com/Russianranger/multieq_x86/internal/ghrel"
+	"github.com/Russianranger/multieq_x86/internal/pack"
+)
+
+// PackTagPrefix starts the tag of every server-pack release.
+const PackTagPrefix = "server-"
+
+// Source supplies a server pack: its manifest and its component files.
+type Source interface {
+	// Resolve returns the manifest of the pack to install.
+	Resolve(ctx context.Context) (*pack.Manifest, error)
+	// Fetch makes the component's file available on disk, verified against the
+	// manifest, and returns its path. cacheDir may be used for downloads.
+	Fetch(ctx context.Context, c pack.Component, cacheDir string, progress func(done, total int64)) (string, error)
+	// Describe names the source for messages.
+	Describe() string
+}
+
+// GitHubSource finds the newest server pack among a repository's releases.
+type GitHubSource struct {
+	Repo              string
+	IncludePrerelease bool
+	Releases          *ghrel.Client
+	Download          *fetch.Downloader
+	HTTP              *http.Client
+
+	release ghrel.Release
+}
+
+// Describe implements Source.
+func (g *GitHubSource) Describe() string { return "github.com/" + g.Repo }
+
+// Resolve implements Source.
+func (g *GitHubSource) Resolve(ctx context.Context) (*pack.Manifest, error) {
+	list, err := g.Releases.List(ctx, g.Repo)
+	if err != nil {
+		return nil, err
+	}
+	rel, ok := ghrel.Latest(list, PackTagPrefix, g.IncludePrerelease)
+	if !ok {
+		if !g.IncludePrerelease {
+			if _, any := ghrel.Latest(list, PackTagPrefix, true); any {
+				return nil, errors.New("only test builds of the server have been published so far; turn on \"Use test builds\" to install one")
+			}
+		}
+		return nil, fmt.Errorf("no server pack has been published in %s yet", g.Describe())
+	}
+	asset, ok := rel.Asset(pack.ManifestFile)
+	if !ok {
+		return nil, fmt.Errorf("release %s has no %s", rel.TagName, pack.ManifestFile)
+	}
+	data, err := g.small(ctx, asset.URL, 1<<20)
+	if err != nil {
+		return nil, fmt.Errorf("downloading the pack manifest: %w", err)
+	}
+	if d, ok := strings.CutPrefix(asset.Digest, "sha256:"); ok {
+		sum := sha256.Sum256(data)
+		if !strings.EqualFold(d, hex.EncodeToString(sum[:])) {
+			return nil, fmt.Errorf("%s of %s does not match its published checksum", pack.ManifestFile, rel.TagName)
+		}
+	}
+	m, err := pack.Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s of %s: %w", pack.ManifestFile, rel.TagName, err)
+	}
+	for _, c := range m.Components {
+		if _, ok := rel.Asset(c.File); !ok && !c.Optional {
+			return nil, fmt.Errorf("release %s is missing %s", rel.TagName, c.File)
+		}
+	}
+	g.release = rel
+	return m, nil
+}
+
+func (g *GitHubSource) small(ctx context.Context, url string, max int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", buildinfo.UserAgent())
+	client := g.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, errors.New("file is unexpectedly large")
+	}
+	return data, nil
+}
+
+// Fetch implements Source. Downloads land in cacheDir and are reused when a
+// verified copy is already there.
+func (g *GitHubSource) Fetch(ctx context.Context, c pack.Component, cacheDir string, progress func(done, total int64)) (string, error) {
+	asset, ok := g.release.Asset(c.File)
+	if !ok {
+		return "", fmt.Errorf("release %s has no %s", g.release.TagName, c.File)
+	}
+	dest := filepath.Join(cacheDir, c.File)
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return "", err
+	}
+	if err := g.Download.File(ctx, asset.URL, dest, c.SHA256, c.Size, progress); err != nil {
+		return "", fmt.Errorf("downloading %s: %w", c.File, err)
+	}
+	return dest, nil
+}
+
+// DirSource reads a pack from a folder holding manifest.json and the component
+// files, as produced by the server-pack build. Used for testing a pack before it
+// is published, and for installing without internet access.
+type DirSource struct{ Dir string }
+
+// Describe implements Source.
+func (d *DirSource) Describe() string { return d.Dir }
+
+// Resolve implements Source.
+func (d *DirSource) Resolve(context.Context) (*pack.Manifest, error) {
+	data, err := os.ReadFile(filepath.Join(d.Dir, pack.ManifestFile))
+	if err != nil {
+		return nil, err
+	}
+	return pack.Parse(data)
+}
+
+// Fetch implements Source. Files are used in place after their hash is checked.
+func (d *DirSource) Fetch(_ context.Context, c pack.Component, _ string, progress func(done, total int64)) (string, error) {
+	p := filepath.Join(d.Dir, c.File)
+	if progress != nil {
+		progress(0, c.Size)
+	}
+	if !fetch.Verified(p, c.SHA256) {
+		return "", fmt.Errorf("%s is missing or does not match the manifest", p)
+	}
+	if progress != nil {
+		progress(c.Size, c.Size)
+	}
+	return p, nil
+}
