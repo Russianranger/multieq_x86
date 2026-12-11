@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,12 +142,16 @@ func main() {
 		defer cancel()
 		if err := l.Launch(ctx, launch.Options{NoClient: *noClient, Offline: *offline}); err != nil {
 			l.StopServers(context.Background())
+			if *smoke > 0 {
+				dumpLogs(l.Paths.Logs())
+			}
 			fail(err)
 		}
 		if *smoke > 0 {
 			err := smokeTest(ctx, l, *smoke)
 			l.StopServers(context.Background())
 			if err != nil {
+				dumpLogs(l.Paths.Logs())
 				fail(err)
 			}
 			fmt.Println("Smoke test passed.")
@@ -165,8 +171,8 @@ func main() {
 func smokeTest(ctx context.Context, l *launch.Launcher, d time.Duration) error {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
-		if !l.ServersRunning() {
-			return fmt.Errorf("the server stopped during the smoke test")
+		if dead := l.DeadServices(); len(dead) > 0 {
+			return fmt.Errorf("server programs stopped during the smoke test: %s", strings.Join(dead, ", "))
 		}
 		for _, port := range []int{eqemu.LoginWorldPort, eqemu.WorldTCPPort} {
 			if !procs.PortAccepting(port) {
@@ -182,6 +188,22 @@ func smokeTest(ctx context.Context, l *launch.Launcher, d time.Duration) error {
 	zones, _ := procs.List([]string{"zone.exe"})
 	fmt.Printf("%d zone processes running.\n", len(zones))
 	return nil
+}
+
+// dumpLogs prints the end of every log file, for CI.
+func dumpLogs(dir string) {
+	files, _ := filepath.Glob(filepath.Join(dir, "*.log"))
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+		if len(lines) > 60 {
+			lines = lines[len(lines)-60:]
+		}
+		fmt.Printf("\n----- %s (last %d lines) -----\n%s\n", filepath.Base(f), len(lines), strings.Join(lines, "\n"))
+	}
 }
 
 func fail(err error) {

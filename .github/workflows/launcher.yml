@@ -1,0 +1,89 @@
+name: Launcher
+
+on:
+  push:
+    branches: ['**']
+    tags: ['launcher-v*']
+    paths-ignore: ['packaging/**', '.github/workflows/server-pack.yml']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "Not gofmt-formatted:"; echo "$out"; exit 1; fi
+      - name: go vet (Linux and Windows)
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+      - name: go test
+        run: go test -count=1 ./...
+
+  windows:
+    name: Test and build (Windows)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go test
+        run: go test -count=1 ./...
+      - name: Build MultiEQ.exe and multieqctl.exe
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="0.0.0-dev+${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF" == refs/tags/launcher-v* ]]; then ver="${GITHUB_REF#refs/tags/launcher-v}"; fi
+          flags="-s -w -X github.com/Russianranger/multieq_x86/internal/buildinfo.Version=$ver"
+          mkdir -p bin
+          go build -trimpath -ldflags "$flags -H=windowsgui" -o bin/MultiEQ.exe ./cmd/multieq
+          go build -trimpath -ldflags "$flags" -o bin/multieqctl.exe ./cmd/multieqctl
+          ./bin/multieqctl.exe version
+          ls -l bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher
+          path: bin/*.exe
+          retention-days: 14
+
+  release:
+    name: Publish launcher release
+    if: startsWith(github.ref, 'refs/tags/launcher-v')
+    needs: [test, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: launcher
+          path: bin
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#launcher-v}"
+          cat > notes.md <<EOF
+          **Download [MultiEQ.exe](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/MultiEQ.exe)**, put it anywhere (the Desktop is fine) and double-click it.
+          Press **Launch**: the first time it downloads the Triptych server (about 1.5 GB), sets up its database and asks where EverQuest (Rain of Fear 2) is installed.
+
+          Windows may warn that the program is from an unknown publisher, because it is not code-signed. Choose *More info*, then *Run anyway*.
+
+          \`multieqctl.exe\` is the console version, for troubleshooting.
+          EOF
+          gh release create "$GITHUB_REF_NAME" bin/MultiEQ.exe bin/multieqctl.exe \
+            --repo "$GITHUB_REPOSITORY" --title "MultiEQ launcher $ver" --notes-file notes.md --latest

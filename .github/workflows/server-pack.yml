@@ -1,0 +1,314 @@
+name: Server pack
+
+# Builds a Windows x64 server pack from the Triptych fork and publishes it as a
+# release of this repository (tag server-<date>-<run>-<commit>), which the
+# launcher downloads. Every pack is booted on a Windows runner with the console
+# launcher before it is published.
+#
+# Run it from the Actions tab ("Run workflow") to build a branch or tag of the
+# fork. Pushes to claude/** branches that touch the packaging build a test pack.
+
+on:
+  workflow_dispatch:
+    inputs:
+      triptych_repo:
+        description: Triptych repository to build
+        default: Russianranger/Triptych-Triumvirate
+      triptych_ref:
+        description: Branch, tag or commit to build
+        default: main
+      channel:
+        description: "test: published as a pre-release (only launchers set to use test builds see it). stable: everyone gets it."
+        type: choice
+        options: [test, stable]
+        default: test
+  push:
+    branches: ['claude/**']
+    paths:
+      - 'packaging/**'
+      - '.github/workflows/server-pack.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-pack-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TRIPTYCH_REPO: ${{ inputs.triptych_repo || 'Russianranger/Triptych-Triumvirate' }}
+  TRIPTYCH_REF: ${{ inputs.triptych_ref || 'main' }}
+  CHANNEL: ${{ inputs.channel || 'test' }}
+
+jobs:
+  resolve:
+    name: Resolve the commit to build
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.r.outputs.commit }}
+      version: ${{ steps.r.outputs.version }}
+    steps:
+      - id: r
+        run: |
+          set -euo pipefail
+          ref="$TRIPTYCH_REF"
+          if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            commit="$ref"
+          else
+            commit=$(git ls-remote "https://github.com/$TRIPTYCH_REPO.git" "refs/heads/$ref" "refs/tags/$ref" "refs/tags/$ref^{}" | tail -n 1 | cut -f1)
+          fi
+          if [ -z "$commit" ]; then echo "::error::$ref was not found in $TRIPTYCH_REPO"; exit 1; fi
+          version="server-$(date -u +%Y%m%d)-${GITHUB_RUN_NUMBER}-${commit:0:7}"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building **$TRIPTYCH_REPO** \`$ref\` = \`$commit\` as **$version** ($CHANNEL)" >> "$GITHUB_STEP_SUMMARY"
+
+  build-server:
+    name: Build the server (MSVC x64)
+    needs: resolve
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: launcher
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TRIPTYCH_REPO }}
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: triptych
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/Release-NMS-Server/maps/
+            !/Release-NMS-Quests/
+            !/Release-NMS-Plugins/
+      - name: Load pinned versions
+        shell: bash
+        run: grep -E '^[A-Z_]+=' launcher/packaging/versions.env >> "$GITHUB_ENV"
+      - name: Download Strawberry Perl ${{ env.PERL_VERSION }}
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\strawberry.zip"
+          $urls = @($env:PERL_URL, $env:PERL_URL.Replace('https:', 'http:'))
+          foreach ($u in $urls) {
+            try { Invoke-WebRequest -Uri $u -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5; break } catch { Write-Warning "$u failed: $_" }
+          }
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne $env:PERL_SHA256) { throw "Strawberry Perl checksum mismatch: $sha" }
+          7z x -y "-o$env:RUNNER_TEMP\sp" $zip | Out-Null
+          if (-not (Test-Path "$env:RUNNER_TEMP\sp\perl\lib\CORE\libperl524.a")) { throw 'libperl524.a missing' }
+          "PERL524=$($env:RUNNER_TEMP -replace '\\','/')/sp/perl" >> $env:GITHUB_ENV
+      - name: Configure
+        shell: pwsh
+        working-directory: triptych/Release-NMS-Server
+        run: |
+          # Keep the runner's own (newer) Strawberry Perl out of the build:
+          # the server must link the same Perl the pack ships.
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'Strawberry' }) -join ';'
+          cmake -S . -B Build -G "Visual Studio 17 2022" -A x64 `
+            -DEQEMU_BUILD_LOGIN=ON `
+            "-DPERL_EXECUTABLE=$env:PERL524/bin/perl.exe" `
+            "-DPERL_INCLUDE_PATH=$env:PERL524/lib/CORE" `
+            "-DPERL_LIBRARY=$env:PERL524/lib/CORE/libperl524.a"
+          if ($LASTEXITCODE -ne 0) { throw 'cmake configure failed' }
+          $cache = Get-Content Build\CMakeCache.txt | Select-String -Pattern '^PERL_(LIBRARY|INCLUDE_PATH)'
+          $cache | Out-String | Write-Host
+          if (($cache | Out-String) -notmatch 'libperl524') { throw 'the build is not using Perl 5.24' }
+      - name: Build
+        shell: pwsh
+        working-directory: triptych/Release-NMS-Server
+        run: |
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'Strawberry' }) -join ';'
+          cmake --build Build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+      - name: Stage server-${{ needs.resolve.outputs.version }}.zip
+        shell: pwsh
+        run: |
+          ./launcher/packaging/server/stage.ps1 -Source triptych -Build triptych/Release-NMS-Server/Build `
+            -Out dist -Version "${{ needs.resolve.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-server
+          path: dist/server-*.zip
+          retention-days: 3
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-symbols
+          path: dist/symbols-*.zip
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: ignore
+
+  build-client:
+    name: Build the client add-on (dinput8.dll, Win32)
+    needs: resolve
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: launcher
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TRIPTYCH_REPO }}
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: triptych
+          filter: blob:none
+          sparse-checkout: Release-NMS-Client
+      - name: Load pinned versions
+        shell: bash
+        run: grep -E '^[A-Z_]+=' launcher/packaging/versions.env >> "$GITHUB_ENV"
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build
+        working-directory: triptych/Release-NMS-Client
+        run: msbuild eqgame_dll.sln /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=${{ env.CLIENT_SDK }} /m /v:m /nologo
+      - name: Stage client-${{ needs.resolve.outputs.version }}.zip
+        shell: pwsh
+        run: ./launcher/packaging/client/stage.ps1 -Source triptych -Out dist -Version "${{ needs.resolve.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-client
+          path: dist/client-*.zip
+          retention-days: 3
+
+  content:
+    name: Package maps and quests
+    needs: resolve
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: launcher
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TRIPTYCH_REPO }}
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: triptych
+          filter: blob:none
+          sparse-checkout: |
+            Release-NMS-Server/maps
+            Release-NMS-Quests
+            Release-NMS-Plugins
+      - run: bash launcher/packaging/content/content.sh triptych dist "${{ needs.resolve.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-content
+          path: dist/*.zip
+          retention-days: 3
+          compression-level: 0
+
+  runtimes:
+    name: Package Perl, MariaDB and the world database
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash packaging/runtimes/perl.sh dist
+      - run: bash packaging/runtimes/mariadb.sh dist
+      - run: bash packaging/runtimes/database.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-runtimes
+          path: dist/*.zip
+          retention-days: 3
+          compression-level: 0
+
+  smoke:
+    name: Boot the pack on Windows
+    needs: [resolve, build-server, build-client, content, runtimes]
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pack-*
+          path: dist
+          merge-multiple: true
+      - name: Write manifest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -E '^[A-Z_]+=' packaging/versions.env > versions.sh
+          source versions.sh
+          go run ./cmd/packtool manifest -dir dist -version "${{ needs.resolve.outputs.version }}" -channel "$CHANNEL" \
+            -source-repo "$TRIPTYCH_REPO" -source-ref "$TRIPTYCH_REF" -source-commit "${{ needs.resolve.outputs.commit }}" \
+            -component-version "perl=$PERL_VERSION" -component-version "mariadb=$MARIADB_VERSION" \
+            -component-version "database=$DB_TAG"
+          ls -l dist
+      - name: Install and boot with multieqctl
+        shell: pwsh
+        run: |
+          go build -o multieqctl.exe ./cmd/multieqctl
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+          ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' `
+            -pack-dir dist -no-client -smoke 120s launch
+          if ($LASTEXITCODE -ne 0) { throw "the pack did not boot (exit code $LASTEXITCODE)" }
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs
+          path: |
+            D:\multieq-smoke\logs
+            D:\multieq-smoke\server\logs
+          retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-manifest
+          path: dist/manifest.json
+          retention-days: 3
+
+  publish:
+    name: Publish the release
+    needs: [resolve, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pack-*
+          path: dist
+          merge-multiple: true
+      - name: Verify
+        run: go run ./cmd/packtool verify -dir dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          set -euo pipefail
+          source <(grep -E '^[A-Z_]+=' packaging/versions.env)
+          pre=()
+          if [ "$CHANNEL" != "stable" ]; then pre=(--prerelease); fi
+          cat > notes.md <<EOF
+          Triptych Triumvirate server for Windows x64, built from [$TRIPTYCH_REPO@${COMMIT:0:7}](https://github.com/$TRIPTYCH_REPO/commit/$COMMIT) (\`$TRIPTYCH_REF\`).
+          The MultiEQ launcher installs this automatically; there is nothing to download by hand.
+
+          | Component | Version |
+          | --- | --- |
+          | Server programs, maps, quests, client add-on | $VERSION |
+          | Strawberry Perl | $PERL_VERSION |
+          | MariaDB | $MARIADB_VERSION |
+          | World database (first install only) | $DB_REPO $DB_TAG |
+
+          Sources: [Triptych server and client add-on]($GITHUB_SERVER_URL/$TRIPTYCH_REPO/tree/$COMMIT) (GPL-3.0 server, MIT add-on),
+          [MariaDB](https://mariadb.org/download/) (GPL-2.0), [Strawberry Perl](https://strawberryperl.com/) (Artistic/GPL).
+          Booted on a Windows runner before publishing.
+          EOF
+          gh release create "$VERSION" dist/*.zip dist/manifest.json \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Server pack $VERSION" --notes-file notes.md --latest=false "${pre[@]}"
+          echo "Published [$VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION)" >> "$GITHUB_STEP_SUMMARY"

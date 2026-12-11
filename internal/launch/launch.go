@@ -156,6 +156,19 @@ func (l *Launcher) ServersRunning() bool {
 	return false
 }
 
+// DeadServices names the server programs that have stopped on their own.
+func (l *Launcher) DeadServices() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var dead []string
+	for _, p := range l.services {
+		if p.Exited() {
+			dead = append(dead, fmt.Sprintf("%s (exit code %d)", p.Name, p.ExitCode()))
+		}
+	}
+	return dead
+}
+
 // GamesRunning returns how many game windows this launcher opened are still open.
 func (l *Launcher) GamesRunning() int {
 	l.mu.Lock()
@@ -321,6 +334,13 @@ func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
 	defer cancel()
 	m, err := l.Source.Resolve(cctx)
 	if err == nil {
+		if installed != nil && installed.Version != m.Version && newer(installed, m) && l.complete(installed) {
+			// Never go back to an older server on its own: it may not understand a
+			// database a newer one already updated (e.g. after a test build).
+			l.logf("The installed server %s is newer than %s, the newest one published for this channel; keeping it.", installed.Version, m.Version)
+			l.Source = &installedSource{}
+			return installed, nil
+		}
 		if installed == nil || installed.Version != m.Version {
 			l.logf("Server pack %s from %s.", m.Version, l.Source.Describe())
 		}
@@ -338,6 +358,13 @@ func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
 		return installed, nil
 	}
 	return nil, fmt.Errorf("could not get the server files: %w", err)
+}
+
+// newer reports whether pack a was built after pack b.
+func newer(a, b *pack.Manifest) bool {
+	ta, errA := time.Parse(time.RFC3339, a.CreatedAt)
+	tb, errB := time.Parse(time.RFC3339, b.CreatedAt)
+	return errA == nil && errB == nil && ta.After(tb)
 }
 
 // complete reports whether every component m needs is installed.

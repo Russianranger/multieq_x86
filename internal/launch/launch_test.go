@@ -87,7 +87,7 @@ func writeZip(t *testing.T, path string, entries []zipEntry) {
 }
 
 // makePack writes a complete fake server pack into a folder.
-func makePack(t *testing.T, fake string, version string) string {
+func makePack(t *testing.T, fake string, version string, createdAt ...string) string {
 	t.Helper()
 	bin, err := os.ReadFile(fake)
 	if err != nil {
@@ -118,6 +118,9 @@ func makePack(t *testing.T, fake string, version string) string {
 			body: read("../mariadb/testdata/release-peq-head.sql")}},
 	}
 	m := &pack.Manifest{Schema: pack.SchemaVersion, Name: "Triptych", Version: version, Channel: "test", CreatedAt: "2026-12-11T00:00:00Z"}
+	if len(createdAt) > 0 {
+		m.CreatedAt = createdAt[0]
+	}
 	m.Server.LoginPort = 5999
 	m.Server.WorldDB = "release_peq"
 	m.Server.ZoneLauncher = "peq"
@@ -224,6 +227,22 @@ func TestLaunchServerOnlyThenUpdate(t *testing.T) {
 		t.Fatalf("backups = %v", backups)
 	}
 	l3.StopServers(context.Background())
+
+	// An older pack (say, the newest stable one after testing a test build) is
+	// not installed over a newer one.
+	ui4 := &recUI{}
+	l4 := newLauncher(t, makePack(t, fake, "v0", "2026-01-01T00:00:00Z"), data, ui4)
+	l4.Settings = l.Settings
+	if err := l4.Launch(ctx, Options{NoClient: true}); err != nil {
+		t.Fatalf("launch with an older pack: %v\n%s", err, ui4.joined())
+	}
+	if out := ui4.joined(); !strings.Contains(out, "is newer than v0") || strings.Contains(out, "Downloading") {
+		t.Fatalf("older pack handling:\n%s", out)
+	}
+	if in, _ := state.LoadInstalled(l.Paths.InstalledFile()); in.LastBootedPack != "v2" {
+		t.Fatalf("last booted = %s", in.LastBootedPack)
+	}
+	l4.StopServers(context.Background())
 }
 
 func TestLaunchWithClient(t *testing.T) {
