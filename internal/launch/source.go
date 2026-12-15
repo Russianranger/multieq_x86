@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Russianranger/multieq_x86/internal/buildinfo"
 	"github.com/Russianranger/multieq_x86/internal/fetch"
@@ -40,7 +41,15 @@ type GitHubSource struct {
 	Download          *fetch.Downloader
 	HTTP              *http.Client
 
+	mu      sync.Mutex // the window checks for updates while a task may resolve too
 	release ghrel.Release
+}
+
+// SetIncludePrerelease changes whether test builds are considered.
+func (g *GitHubSource) SetIncludePrerelease(v bool) {
+	g.mu.Lock()
+	g.IncludePrerelease = v
+	g.mu.Unlock()
 }
 
 // Describe implements Source.
@@ -52,11 +61,14 @@ func (g *GitHubSource) Resolve(ctx context.Context) (*pack.Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	rel, ok := ghrel.Latest(list, PackTagPrefix, g.IncludePrerelease)
+	g.mu.Lock()
+	pre := g.IncludePrerelease
+	g.mu.Unlock()
+	rel, ok := ghrel.Latest(list, PackTagPrefix, pre)
 	if !ok {
-		if !g.IncludePrerelease {
+		if !pre {
 			if _, any := ghrel.Latest(list, PackTagPrefix, true); any {
-				return nil, errors.New("only test builds of the server have been published so far; turn on \"Use test builds\" to install one")
+				return nil, errors.New("only test builds of the server have been published so far; tick \"Include test builds\" under Manage, Updates & builds to install one")
 			}
 		}
 		return nil, fmt.Errorf("no server pack has been published in %s yet", g.Describe())
@@ -84,7 +96,9 @@ func (g *GitHubSource) Resolve(ctx context.Context) (*pack.Manifest, error) {
 			return nil, fmt.Errorf("release %s is missing %s", rel.TagName, c.File)
 		}
 	}
+	g.mu.Lock()
 	g.release = rel
+	g.mu.Unlock()
 	return m, nil
 }
 
@@ -119,9 +133,12 @@ func (g *GitHubSource) small(ctx context.Context, url string, max int64) ([]byte
 // Fetch implements Source. Downloads land in cacheDir and are reused when a
 // verified copy is already there.
 func (g *GitHubSource) Fetch(ctx context.Context, c pack.Component, cacheDir string, progress func(done, total int64)) (string, error) {
-	asset, ok := g.release.Asset(c.File)
+	g.mu.Lock()
+	rel := g.release
+	g.mu.Unlock()
+	asset, ok := rel.Asset(c.File)
 	if !ok {
-		return "", fmt.Errorf("release %s has no %s", g.release.TagName, c.File)
+		return "", fmt.Errorf("release %s has no %s", rel.TagName, c.File)
 	}
 	dest := filepath.Join(cacheDir, c.File)
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {

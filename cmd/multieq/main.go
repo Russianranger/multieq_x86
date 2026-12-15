@@ -98,6 +98,10 @@ func run() error {
 		l.Logf("Microsoft Edge was not found; the launcher opened in the default browser.")
 	}
 
+	// Look for a newer server pack once, for the Play page; starting the
+	// server installs it.
+	go s.L.CheckForUpdate(context.Background())
+
 	watch(s, browser)
 
 	// Closing: the window is gone and nobody is playing.

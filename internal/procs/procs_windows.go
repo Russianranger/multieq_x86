@@ -30,6 +30,7 @@ var (
 	procIsIconic                   = user32.NewProc("IsIconic")
 	procShowWindow                 = user32.NewProc("ShowWindow")
 	procSetForegroundWindow        = user32.NewProc("SetForegroundWindow")
+	procKeybdEvent                 = user32.NewProc("keybd_event")
 )
 
 var (
@@ -61,6 +62,13 @@ func Focus(pid int) bool {
 	if iconic, _, _ := procIsIconic.Call(focusWindow); iconic != 0 {
 		procShowWindow.Call(focusWindow, 9) // SW_RESTORE
 	}
+	// Windows lets only the program the user is using bring another window to
+	// the front, and the launcher runs in the background (the user clicked in
+	// its browser window). A synthetic Alt tap first is the long-standing way
+	// to let the switch through; without it the game's taskbar button may
+	// only flash.
+	procKeybdEvent.Call(0x12, 0, 0, 0) // VK_MENU down
+	procKeybdEvent.Call(0x12, 0, 2, 0) // VK_MENU up (KEYEVENTF_KEYUP)
 	r, _, _ := procSetForegroundWindow.Call(focusWindow)
 	return r != 0
 }

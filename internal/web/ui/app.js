@@ -82,6 +82,13 @@ function countdown(t) {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
 const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+// sentence makes a launcher message start with a capital and end with a stop.
+function sentence(t) {
+  t = String(t || '').trim();
+  if (!t) return '';
+  t = t[0].toUpperCase() + t.slice(1);
+  return /[.!?]$/.test(t) ? t : t + '.';
+}
 
 // ---- notices and dialogs --------------------------------------------------
 let noticeTimer = 0;
@@ -343,7 +350,7 @@ async function loadCandidates(target) {
   } catch (e) { clear(box).append(el('small', {text: e.message})); }
 }
 async function useFolder(dir) {
-  if (!dir) return;
+  if (!dir) { notice('Type the folder that contains eqgame.exe, or use Browse.', true); return; }
   try {
     await post('/api/client/folder', {dir});
     notice('Using the game folder ' + dir + '.');
@@ -356,11 +363,11 @@ function renderPlay(st) {
   let title, text, primary = 'Play Triptych', action = 'play', secondary = null, folder = false;
   if (!c.dir || !c.valid) {
     title = 'Choose your EverQuest folder';
-    text = c.dir ? c.problem + '.' : 'MultiEQ needs the folder with eqgame.exe from EverQuest Rain of Fear 2. Pick one it found, or browse to it.';
+    text = c.dir ? sentence(c.problem) : 'MultiEQ needs the folder with eqgame.exe from EverQuest Rain of Fear 2. Pick one it found, or browse to it.';
     folder = true; primary = null;
   } else if (!c.rof2) {
     title = 'This game folder will not work';
-    text = c.problem + ' Choose the Rain of Fear 2 folder instead.';
+    text = sentence(c.problem) + ' Choose the Rain of Fear 2 folder instead.';
     folder = true; primary = null;
   } else if (c.running > 0) {
     title = 'Triptych is running';
@@ -394,7 +401,7 @@ function renderPlay(st) {
   const u = s.pack.update;
   const upd = $('play-update');
   if (u.newer && u.available && s.pack.installed && !a.busy) {
-    clear(upd).append('A server update is available (' + u.available + ').', el('button', {type: 'button', class: 'secondary', text: 'See update', onclick: () => go('manage', 'updates')}));
+    clear(upd).append('A server update is available (' + u.available + '). It is installed the next time the server starts.', el('button', {type: 'button', class: 'secondary', text: 'See update', onclick: () => go('manage', 'updates')}));
     upd.hidden = false;
   } else upd.hidden = true;
   show('play-login-note', gameOK);
@@ -535,8 +542,10 @@ $('pack-install').addEventListener('click', () => task('/api/pack/install', {}, 
 $('test-builds').addEventListener('change', () => saveSettings({testBuilds: $('test-builds').checked}, $('test-builds').checked ? 'Test builds are included in update checks.' : 'Only regular releases are used.'));
 
 // ---- Manage → Backups & files ----------------------------------------------------
+let backupsShown = -1;
 function renderFiles(s) {
   set('backup-count', s.database.backups ? plural(s.database.backups, 'BACKUP').toUpperCase() : 'NO BACKUPS YET');
+  if (body.dataset.scene === 'files' && backupsShown !== -1 && backupsShown !== s.database.backups) loadBackups();
   const daily = $('daily-backup');
   if (document.activeElement !== daily) daily.checked = s.settings.dailyBackup;
   const keep = $('keep-backups');
@@ -552,6 +561,7 @@ function reasonText(r) {
 async function loadBackups() {
   try {
     const res = await get('/api/backups');
+    backupsShown = res.backups.length;
     const tb = clear($('backup-list'));
     for (const b of res.backups) {
       tb.append(el('tr', {},
@@ -812,7 +822,7 @@ function renderClient(s) {
   const list = clear($('client-checks'));
   const item = (ok, text) => list.append(el('li', {dataset: {state: ok ? 'ok' : (c.valid ? 'todo' : 'bad')}, text}));
   if (c.dir) {
-    if (!c.valid || !c.rof2) list.append(el('li', {dataset: {state: 'bad'}, text: c.problem}));
+    if (!c.valid || !c.rof2) list.append(el('li', {dataset: {state: 'bad'}, text: sentence(c.problem)}));
     else {
       item(c.rof2, 'Rain of Fear 2 eqgame.exe');
       item(c.patched, c.patched ? 'Spell book patch applied' : 'Spell book patch is added when you press Play');
@@ -972,7 +982,7 @@ function connect() {
     if (r.seq <= lastResult) return;
     lastResult = r.seq;
     notice(r.message || (r.ok ? r.title + ': done.' : r.title + ' failed.'), !r.ok);
-    if (/backup|restore|import|update/i.test(r.title) && body.dataset.scene === 'files') loadBackups();
+    if (/back ?up|restore|import|update/i.test(r.title) && body.dataset.scene === 'files') loadBackups();
   });
   es.onerror = () => {
     if (es.readyState === EventSource.CLOSED) { show('offline', true); setTimeout(connect, 3000); }
