@@ -24,6 +24,16 @@ func fixture(t *testing.T, name string) []byte {
 	return b
 }
 
+func TestRenderWorldConfigAddsConsoleWhenMissing(t *testing.T) {
+	out, err := RenderWorldConfig([]byte(`{"server":{"world":{"key":"x","address":"a","localaddress":"a","loginserver":{"host":"h","account":"a","password":"p"}},"database":{"host":"h","port":"1","username":"u","password":"p","db":"d"},"qsdatabase":{"host":"h","port":"1","username":"u","password":"p","db":"d"},"auto_database_updates":false}}`), input())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"telnet"`) || !strings.Contains(string(out), `"9002"`) {
+		t.Fatalf("no console in\n%s", out)
+	}
+}
+
 func TestRenderWorldConfigKeepsTypesAndOrder(t *testing.T) {
 	out, err := RenderWorldConfig(fixture(t, WorldConfigTemplate), input())
 	if err != nil {
@@ -50,6 +60,9 @@ func TestRenderWorldConfigKeepsTypesAndOrder(t *testing.T) {
 	}
 	if srv["auto_database_updates"] != true {
 		t.Fatal("auto_database_updates must stay true")
+	}
+	if tn := world["telnet"].(map[string]any); tn["ip"] != "127.0.0.1" || tn["port"] != "9002" || tn["enabled"] != "true" {
+		t.Fatalf("telnet = %v (the launcher shuts world down through it)", tn)
 	}
 	if strings.Contains(string(out), "CHANGE_ME") {
 		t.Fatal("a placeholder was left in the config")

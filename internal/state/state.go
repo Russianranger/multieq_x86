@@ -1,8 +1,6 @@
-// Package state persists the launcher's settings and what it has installed.
-//
-// settings.json lives in the per-user config folder and holds choices plus the
-// generated local secrets. installed.json lives in the data folder next to the
-// files it describes, so deleting the data folder also forgets the install.
+// Package state persists a world's settings and what it has installed. Both
+// files live in the world's folder next to the files they describe, so the
+// whole folder (database included) can be moved or backed up as one piece.
 package state
 
 import (
@@ -19,17 +17,32 @@ import (
 // DefaultReleaseRepo is where server packs and launcher builds are published.
 const DefaultReleaseRepo = "Russianranger/multieq_x86"
 
-// Settings are the user's choices and the secrets generated for the local server.
+// Defaults for a new world.
+const (
+	DefaultDBPort      = 13306 // the same private port the Android launcher uses
+	DefaultWorkers     = 4     // dynamic zone processes kept ready
+	DefaultKeepBackups = 7
+	MaxWorkers         = 20
+)
+
+// Settings are one world's choices and the secrets generated for its local server.
 type Settings struct {
-	DataDir             string  `json:"dataDir"`
-	ClientDir           string  `json:"clientDir"`
-	ReleaseRepo         string  `json:"releaseRepo"`
-	IncludeTestBuilds   bool    `json:"includeTestBuilds"`
-	StopServersWithGame bool    `json:"stopServersWithGame"`
-	SilenceXMLWarning   bool    `json:"silenceXmlWarning"`
-	WorldAddress        string  `json:"worldAddress"`
-	DBPort              int     `json:"dbPort"`
-	Secrets             Secrets `json:"secrets"`
+	Profile             string `json:"profile"`
+	ClientDir           string `json:"clientDir"`
+	ReleaseRepo         string `json:"releaseRepo"`
+	IncludeTestBuilds   bool   `json:"includeTestBuilds"`
+	StopServersWithGame bool   `json:"stopServersWithGame"`
+	SilenceXMLWarning   bool   `json:"silenceXmlWarning"`
+	WorldAddress        string `json:"worldAddress"`
+	DBPort              int    `json:"dbPort"`
+	Workers             int    `json:"workers"`
+	KeepBackups         int    `json:"keepBackups"`
+	NoDailyBackup       bool   `json:"noDailyBackup"` // a backup is taken at the first start of each day unless set
+	RulesPendingRestart bool   `json:"rulesPendingRestart"`
+	// DataDir is only read from version 0.1 settings, which lived outside the
+	// data folder; it names the folder to migrate.
+	DataDir string  `json:"dataDir,omitempty"`
+	Secrets Secrets `json:"secrets"`
 }
 
 // Secrets are random values for the local server. They never leave this PC.
@@ -48,6 +61,7 @@ type Installed struct {
 	DatabaseImported     bool                          `json:"databaseImported"`
 	DatabaseImportedFrom string                        `json:"databaseImportedFrom"`
 	LastBootedPack       string                        `json:"lastBootedPack"`
+	LastBackupAt         time.Time                     `json:"lastBackupAt"`
 	Client               ClientState                   `json:"client"`
 }
 
@@ -73,17 +87,41 @@ type ClientState struct {
 }
 
 // NewSettings returns defaults with fresh secrets.
-func NewSettings(dataDir string) *Settings {
+func NewSettings(profile string) *Settings {
 	s := &Settings{
-		DataDir:             dataDir,
+		Profile:             profile,
 		ReleaseRepo:         DefaultReleaseRepo,
 		StopServersWithGame: true,
 		SilenceXMLWarning:   true,
 		WorldAddress:        "127.0.0.1",
-		DBPort:              3307,
+		DBPort:              DefaultDBPort,
+		Workers:             DefaultWorkers,
+		KeepBackups:         DefaultKeepBackups,
 	}
 	s.fillSecrets()
 	return s
+}
+
+// fillDefaults sets values a settings file from an older version lacks.
+func (s *Settings) fillDefaults(profile string) {
+	if s.Profile == "" {
+		s.Profile = profile
+	}
+	if s.ReleaseRepo == "" {
+		s.ReleaseRepo = DefaultReleaseRepo
+	}
+	if s.WorldAddress == "" {
+		s.WorldAddress = "127.0.0.1"
+	}
+	if s.DBPort == 0 {
+		s.DBPort = DefaultDBPort
+	}
+	if s.Workers <= 0 || s.Workers > MaxWorkers {
+		s.Workers = DefaultWorkers
+	}
+	if s.KeepBackups <= 0 {
+		s.KeepBackups = DefaultKeepBackups
+	}
 }
 
 func (s *Settings) fillSecrets() {
@@ -101,36 +139,35 @@ func (s *Settings) fillSecrets() {
 	}
 }
 
-// LoadSettings reads settings, creating them with defaults when the file is missing.
-// created reports whether the file was new.
-func LoadSettings(path, defaultDataDir string) (s *Settings, created bool, err error) {
+// ReadSettings reads a settings file without creating or changing it.
+func ReadSettings(path string) (*Settings, error) {
 	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &Settings{}
+	if err := json.Unmarshal(data, s); err != nil {
+		return nil, fmt.Errorf("%s is damaged: %w", path, err)
+	}
+	return s, nil
+}
+
+// LoadSettings reads a world's settings, creating them with defaults when the
+// file is missing. created reports whether the file was new.
+func LoadSettings(path, profile string) (s *Settings, created bool, err error) {
+	s, err = ReadSettings(path)
 	if errors.Is(err, os.ErrNotExist) {
-		s = NewSettings(defaultDataDir)
+		s = NewSettings(profile)
 		return s, true, SaveJSON(path, s)
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	s = &Settings{}
-	if err := json.Unmarshal(data, s); err != nil {
-		return nil, false, fmt.Errorf("%s is damaged: %w", path, err)
-	}
-	if s.DataDir == "" {
-		s.DataDir = defaultDataDir
-	}
-	if s.ReleaseRepo == "" {
-		s.ReleaseRepo = DefaultReleaseRepo
-	}
-	if s.WorldAddress == "" {
-		s.WorldAddress = "127.0.0.1"
-	}
-	if s.DBPort == 0 {
-		s.DBPort = 3307
-	}
-	before := s.Secrets
+	before := *s
+	s.fillDefaults(profile)
 	s.fillSecrets()
-	if before != s.Secrets {
+	s.DataDir = ""
+	if before != *s {
 		err = SaveJSON(path, s)
 	}
 	return s, false, err

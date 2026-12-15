@@ -1,175 +1,40 @@
 package launch
 
 import (
-	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"net"
+	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/Russianranger/multieq_x86/internal/pack"
+	"github.com/Russianranger/multieq_x86/internal/launch/launchtest"
 	"github.com/Russianranger/multieq_x86/internal/spellbook"
 	"github.com/Russianranger/multieq_x86/internal/spellbook/spellbooktest"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
-type recUI struct {
-	mu     sync.Mutex
-	status []string
-	logs   []string
-	pick   string
-}
-
-func (u *recUI) Status(s string)                  { u.mu.Lock(); u.status = append(u.status, s); u.mu.Unlock() }
-func (u *recUI) Progress(int64, int64)            {}
-func (u *recUI) Log(s string)                     { u.mu.Lock(); u.logs = append(u.logs, s); u.mu.Unlock() }
-func (u *recUI) PickClientFolder([]string) string { return u.pick }
-func (u *recUI) joined() string {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return strings.Join(u.status, "\n") + "\n" + strings.Join(u.logs, "\n")
-}
-
-func buildFake(t *testing.T) string {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake programs are named like Linux programs")
-	}
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("go toolchain not available")
-	}
-	out := filepath.Join(t.TempDir(), "fakebin")
-	cmd := exec.Command("go", "build", "-o", out, "./testdata/fakebin")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building fakebin: %v\n%s", err, b)
-	}
-	return out
-}
-
-type zipEntry struct {
-	name string
-	body []byte
-	exec bool
-}
-
-func writeZip(t *testing.T, path string, entries []zipEntry) {
-	t.Helper()
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zw := zip.NewWriter(f)
-	for _, e := range entries {
-		h := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
-		mode := os.FileMode(0o644)
-		if e.exec {
-			mode = 0o755
-		}
-		h.SetMode(mode)
-		w, err := zw.CreateHeader(h)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w.Write(e.body)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-}
-
-// makePack writes a complete fake server pack into a folder.
-func makePack(t *testing.T, fake string, version string, createdAt ...string) string {
-	t.Helper()
-	bin, err := os.ReadFile(fake)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	exe := func(name string) zipEntry { return zipEntry{name: name, body: bin, exec: true} }
-	read := func(p string) []byte {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	zips := map[string][]zipEntry{
-		pack.CompMariaDB: {exe("bin/mariadbd"), exe("bin/mariadb"), exe("bin/mariadb-admin"), exe("bin/mariadb-dump"),
-			exe("bin/mariadb-install-db"), exe("bin/mariadb-upgrade"), {name: "COPYING", body: []byte("GPL")}},
-		pack.CompPerl: {{name: "perl/bin/perl.exe", body: []byte("perl")}, {name: "c/bin/libgcc.dll", body: []byte("dll")}},
-		pack.CompServer: {exe("world.exe"), exe("loginserver.exe"), exe("ucs.exe"), exe("queryserv.exe"), exe("eqlaunch.exe"),
-			exe("shared_memory.exe"), exe("export_client_files.exe"),
-			{name: "eqemu_config.json.example", body: read("../eqemu/testdata/eqemu_config.json.example")},
-			{name: "login.json.example", body: read("../eqemu/testdata/login.json.example")},
-			{name: "patch_RoF2.conf", body: []byte("OP_x=0x1")}},
-		pack.CompMaps:   {{name: "maps/base/qeynos.map", body: []byte("map")}},
-		pack.CompQuests: {{name: "quests/global/global_player.pl", body: []byte("sub EVENT_SAY {}")}},
-		pack.CompClient: {{name: "dinput8.dll", body: []byte("dll")}, {name: "uifiles/default/NMS_Wnd.xml", body: []byte("<x/>")}},
-		pack.CompDatabase: {{name: "release-peq.sql",
-			body: read("../mariadb/testdata/release-peq-head.sql")}},
-	}
-	m := &pack.Manifest{Schema: pack.SchemaVersion, Name: "Triptych", Version: version, Channel: "test", CreatedAt: "2026-12-11T00:00:00Z"}
-	if len(createdAt) > 0 {
-		m.CreatedAt = createdAt[0]
-	}
-	m.Server.LoginPort = 5999
-	m.Server.WorldDB = "release_peq"
-	m.Server.ZoneLauncher = "peq"
-	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompDatabase} {
-		file := id + "-" + version + ".zip"
-		p := filepath.Join(dir, file)
-		writeZip(t, p, zips[id])
-		data := read(p)
-		sum := sha256.Sum256(data)
-		m.Components = append(m.Components, pack.Component{ID: id, File: file, Version: version, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))})
-	}
-	data, err := m.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, pack.ManifestFile), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-func freePort(t *testing.T) int {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
-}
-
-func newLauncher(t *testing.T, packDir, dataDir string, ui *recUI) *Launcher {
-	s := state.NewSettings(dataDir)
-	s.DBPort = freePort(t)
+func newLauncher(t *testing.T, packDir, dataDir string, ui *launchtest.RecUI) *Launcher {
+	s := state.NewSettings("triptych")
+	s.DBPort = launchtest.FreePort(t)
+	s.NoDailyBackup = true
 	return &Launcher{
-		Paths: Paths{Data: dataDir}, Settings: s, SettingsPath: filepath.Join(dataDir, "settings.json"),
-		Source: &DirSource{Dir: packDir}, UI: ui,
+		Profile: "triptych", Paths: Paths{Data: dataDir}, Settings: s,
+		Source: &DirSource{Dir: packDir}, UI: ui, ShutdownWait: 15 * time.Second,
 	}
 }
 
 func TestLaunchServerOnlyThenUpdate(t *testing.T) {
-	fake := buildFake(t)
+	fake := launchtest.BuildFake(t)
 	data := t.TempDir()
-	ui := &recUI{}
-	l := newLauncher(t, makePack(t, fake, "v1"), data, ui)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ui := &launchtest.RecUI{}
+	l := newLauncher(t, launchtest.MakePack(t, fake, "v1"), data, ui)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 
 	if err := l.Launch(ctx, Options{NoClient: true}); err != nil {
-		t.Fatalf("launch: %v\n%s", err, ui.joined())
+		t.Fatalf("launch: %v\n%s", err, ui.Joined())
 	}
 	if !l.ServersRunning() {
 		t.Fatal("servers not running")
@@ -184,41 +49,59 @@ func TestLaunchServerOnlyThenUpdate(t *testing.T) {
 	}
 	for _, p := range []string{"server/eqemu_config.json", "server/login.json", "server/maps/base/qeynos.map",
 		"server/quests/global/global_player.pl", "server/shared/items", "runtime/perl/perl/bin/perl.exe",
-		"data/my.ini", "data/mysql"} {
+		"database/my.ini", "database/mysql", "settings.json"} {
 		if _, err := os.Stat(filepath.Join(data, p)); err != nil {
 			t.Errorf("missing %s", p)
 		}
 	}
-	out := ui.joined()
+	out := ui.Joined()
 	if !strings.Contains(out, "Skipped a stray line in the database file header") || !strings.Contains(out, "Database updates applied") {
 		t.Fatalf("log:\n%s", out)
 	}
-	l.StopServers(context.Background())
-	if l.ServersRunning() {
+	if l.ServerState() != Running {
+		t.Fatalf("state = %s", l.ServerState())
+	}
+	fakeDB := readFakeDB(t, data)
+	if !fakeDB["rules_restored"] || !fakeDB["launcher_set"] {
+		t.Fatalf("rules journal or zone launcher not applied: %v", fakeDB)
+	}
+	if err := l.StopServer(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if l.ServersRunning() || l.ServerState() != Stopped {
 		t.Fatal("servers still running after stop")
+	}
+	if running, _, _ := l.DatabaseState(); running {
+		t.Fatal("the database kept running after the server stopped")
+	}
+	if !l.LastStopClean() || !strings.Contains(ui.Joined(), "World shut the zones down cleanly") {
+		t.Fatalf("no clean shutdown:\n%s", ui.Joined())
+	}
+	if _, err := os.Stat(filepath.Join(data, "backups", "rules-pending.json")); !os.IsNotExist(err) {
+		t.Fatal("the rules journal was left behind")
 	}
 
 	// A second launch with the same pack downloads nothing and imports nothing.
-	ui2 := &recUI{}
-	l2 := newLauncher(t, makePack(t, fake, "v1"), data, ui2)
+	ui2 := &launchtest.RecUI{}
+	l2 := newLauncher(t, launchtest.MakePack(t, fake, "v1"), data, ui2)
 	l2.Settings = l.Settings
 	if err := l2.Launch(ctx, Options{NoClient: true}); err != nil {
-		t.Fatalf("second launch: %v\n%s", err, ui2.joined())
+		t.Fatalf("second launch: %v\n%s", err, ui2.Joined())
 	}
-	out = ui2.joined()
+	out = ui2.Joined()
 	if strings.Contains(out, "Loading the world database") || strings.Contains(out, "Downloading") || strings.Contains(out, "Backing up") {
 		t.Fatalf("second launch redid work:\n%s", out)
 	}
-	l2.StopServers(context.Background())
+	l2.StopServer(context.Background())
 
 	// A newer pack replaces the files, takes a backup and keeps the database.
-	ui3 := &recUI{}
-	l3 := newLauncher(t, makePack(t, fake, "v2"), data, ui3)
+	ui3 := &launchtest.RecUI{}
+	l3 := newLauncher(t, launchtest.MakePack(t, fake, "v2"), data, ui3)
 	l3.Settings = l.Settings
 	if err := l3.Launch(ctx, Options{NoClient: true}); err != nil {
-		t.Fatalf("update launch: %v\n%s", err, ui3.joined())
+		t.Fatalf("update launch: %v\n%s", err, ui3.Joined())
 	}
-	out = ui3.joined()
+	out = ui3.Joined()
 	if !strings.Contains(out, "Backing up the game database") || strings.Contains(out, "Loading the world database") {
 		t.Fatalf("update did not back up or re-imported:\n%s", out)
 	}
@@ -226,27 +109,38 @@ func TestLaunchServerOnlyThenUpdate(t *testing.T) {
 	if len(backups) != 1 {
 		t.Fatalf("backups = %v", backups)
 	}
-	l3.StopServers(context.Background())
+	l3.StopServer(context.Background())
 
 	// An older pack (say, the newest stable one after testing a test build) is
 	// not installed over a newer one.
-	ui4 := &recUI{}
-	l4 := newLauncher(t, makePack(t, fake, "v0", "2026-01-01T00:00:00Z"), data, ui4)
+	ui4 := &launchtest.RecUI{}
+	l4 := newLauncher(t, launchtest.MakePack(t, fake, "v0", "2026-01-01T00:00:00Z"), data, ui4)
 	l4.Settings = l.Settings
 	if err := l4.Launch(ctx, Options{NoClient: true}); err != nil {
-		t.Fatalf("launch with an older pack: %v\n%s", err, ui4.joined())
+		t.Fatalf("launch with an older pack: %v\n%s", err, ui4.Joined())
 	}
-	if out := ui4.joined(); !strings.Contains(out, "is newer than v0") || strings.Contains(out, "Downloading") {
+	if out := ui4.Joined(); !strings.Contains(out, "is newer than v0") || strings.Contains(out, "Downloading") {
 		t.Fatalf("older pack handling:\n%s", out)
 	}
 	if in, _ := state.LoadInstalled(l.Paths.InstalledFile()); in.LastBootedPack != "v2" {
 		t.Fatalf("last booted = %s", in.LastBootedPack)
 	}
-	l4.StopServers(context.Background())
+	l4.StopServer(context.Background())
+}
+
+func readFakeDB(t *testing.T, data string) map[string]bool {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(data, "database", "fake-db.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]bool{}
+	json.Unmarshal(b, &m)
+	return m
 }
 
 func TestLaunchWithClient(t *testing.T) {
-	fake := buildFake(t)
+	fake := launchtest.BuildFake(t)
 	data := t.TempDir()
 	client := filepath.Join(t.TempDir(), "RoF2")
 	exe, err := spellbooktest.SyntheticExe()
@@ -263,8 +157,8 @@ func TestLaunchWithClient(t *testing.T) {
 
 	record := filepath.Join(t.TempDir(), "eqhost-seen.txt")
 	t.Setenv("FAKE_GAME_RECORD", record)
-	ui := &recUI{pick: client}
-	l := newLauncher(t, makePack(t, fake, "v1"), data, ui)
+	ui := &launchtest.RecUI{Pick: client}
+	l := newLauncher(t, launchtest.MakePack(t, fake, "v1"), data, ui)
 	l.ClientSearchRoots = []string{}
 	l.GameCommand = func(dir string) (string, []string) {
 		game := filepath.Join(t.TempDir(), "eqgame")
@@ -272,10 +166,10 @@ func TestLaunchWithClient(t *testing.T) {
 		os.WriteFile(game, b, 0o755)
 		return game, []string{"patchme"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	if err := l.Launch(ctx, Options{}); err != nil {
-		t.Fatalf("launch: %v\n%s", err, ui.joined())
+		t.Fatalf("launch: %v\n%s", err, ui.Joined())
 	}
 	if l.Settings.ClientDir != client {
 		t.Fatalf("client dir = %q", l.Settings.ClientDir)
@@ -292,13 +186,16 @@ func TestLaunchWithClient(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(data, "server", "lon_data", "archetypes", "storage.dat")); err != nil {
 		t.Error("card data not copied")
 	}
-	// The game exits after a second; the servers should stop by themselves.
-	deadline := time.Now().Add(30 * time.Second)
-	for l.ServersRunning() && time.Now().Before(deadline) {
+	// The game exits after a second; the server and the database should stop by themselves.
+	deadline := time.Now().Add(45 * time.Second)
+	for (l.ServerState() != Stopped || l.Busy()) && time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
 	}
-	if l.ServersRunning() {
+	if l.ServersRunning() || l.ServerState() != Stopped {
 		t.Fatal("servers kept running after the game closed")
+	}
+	if running, _, _ := l.DatabaseState(); running {
+		t.Fatal("the database kept running after the game closed")
 	}
 	seen, err := os.ReadFile(record)
 	if err != nil || !strings.Contains(string(seen), "Host=127.0.0.1:5999") {
@@ -318,5 +215,110 @@ func TestLaunchWithClient(t *testing.T) {
 	}
 	if !strings.Contains(msg, "Restored") {
 		t.Fatalf("msg = %q", msg)
+	}
+}
+
+// TestDatabaseOnlyRunsWhenNeeded checks that the database stops with the
+// server, opens briefly for the editors while the server is off, and closes
+// again by itself.
+func TestDatabaseOnlyRunsWhenNeeded(t *testing.T) {
+	fake := launchtest.BuildFake(t)
+	data := t.TempDir()
+	ui := &launchtest.RecUI{}
+	l := newLauncher(t, launchtest.MakePack(t, fake, "v1"), data, ui)
+	l.MaintenanceIdle = 2 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+
+	if _, err := l.Rules(ctx, 0); err == nil {
+		t.Fatal("the editors worked before the database was set up")
+	}
+	if err := l.StartServer(ctx); err != nil {
+		t.Fatalf("start: %v\n%s", err, ui.Joined())
+	}
+	if running, mode, _ := l.DatabaseState(); !running || mode != DBServer {
+		t.Fatalf("database running=%v mode=%q while the server runs", running, mode)
+	}
+	if err := l.StopServer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if running, _, _ := l.DatabaseState(); running {
+		t.Fatal("database still running after the server stopped")
+	}
+
+	view, err := l.Rules(ctx, 0)
+	if err != nil {
+		t.Fatalf("rules: %v\n%s", err, ui.Joined())
+	}
+	if running, mode, stopsAt := l.DatabaseState(); !running || mode != DBMaintenance || stopsAt.IsZero() {
+		t.Fatalf("maintenance database running=%v mode=%q stopsAt=%v", running, mode, stopsAt)
+	}
+	if view.Selected != 1 || len(view.RuleSets) != 2 || view.ActiveName != "default" {
+		t.Fatalf("rule sets: %+v", view)
+	}
+	var maxLevel *Rule
+	for i := range view.Rules {
+		if view.Rules[i].Name == "Character:MaxLevel" {
+			maxLevel = &view.Rules[i]
+		}
+	}
+	if maxLevel == nil || maxLevel.Value != "75" || maxLevel.Category != "Character" || maxLevel.Spec.Type != "int" {
+		t.Fatalf("Character:MaxLevel = %+v", maxLevel)
+	}
+	if _, err := l.SaveRules(ctx, 1, map[string]string{"Character:MaxLevel": "ten"}); err == nil {
+		t.Fatal("a non-number was accepted for an integer rule")
+	}
+	n, err := l.SaveRules(ctx, 1, map[string]string{"Character:MaxLevel": "80"})
+	if err != nil || n != 1 {
+		t.Fatalf("save rules: %d, %v", n, err)
+	}
+	if !readFakeDB(t, data)["rules_saved"] {
+		t.Fatal("rule change not written")
+	}
+	if m, _ := filepath.Glob(filepath.Join(data, "backups", "release_peq-*-rules.sql.gz")); len(m) != 1 {
+		t.Fatalf("rule backups: %v", m)
+	}
+
+	res, err := l.RunSQL(ctx, "SELECT 42 AS answer", false)
+	if err != nil || len(res.Rows) != 1 || res.Rows[0][0] != "42" || res.Columns[0] != "answer" {
+		t.Fatalf("read query: %+v, %v", res, err)
+	}
+	for _, q := range []string{"DELETE FROM account", "SELECT 1; DROP TABLE account", "SELECT * FROM account INTO OUTFILE 'x'"} {
+		if _, err := l.RunSQL(ctx, q, false); err == nil {
+			t.Errorf("read mode ran %q", q)
+		}
+	}
+	tables, err := l.Tables(ctx)
+	if err != nil || len(tables) != 2 || tables[1].Name != "rule_values" {
+		t.Fatalf("tables: %+v, %v", tables, err)
+	}
+	accounts, chars, err := l.Players(ctx)
+	if err != nil || len(accounts) != 1 || accounts[0].Name != "dad" || len(chars) != 1 || chars[0].Zone != "qeynos" {
+		t.Fatalf("players: %+v %+v %v", accounts, chars, err)
+	}
+	if err := l.SetAccountStatus(ctx, 1, 255); err != nil || !readFakeDB(t, data)["status_set"] {
+		t.Fatalf("status: %v", err)
+	}
+
+	snap := l.Snapshot()
+	if snap.Database.State != "on" || snap.Database.Mode != DBMaintenance || !snap.Database.Imported || snap.Server.State != Stopped {
+		t.Fatalf("snapshot: %+v", snap.Database)
+	}
+	if snap.Pack.Installed != "v1" || !snap.Pack.Complete {
+		t.Fatalf("pack: %+v", snap.Pack)
+	}
+
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if running, _, _ := l.DatabaseState(); !running {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if running, _, _ := l.DatabaseState(); running {
+		t.Fatal("the maintenance database did not close by itself")
+	}
+	if !strings.Contains(ui.Joined(), "no task has used it for a while") {
+		t.Fatalf("no idle close message:\n%s", ui.Joined())
 	}
 }

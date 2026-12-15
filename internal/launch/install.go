@@ -109,7 +109,7 @@ func (l *Launcher) installComponents(ctx context.Context, m *pack.Manifest) erro
 	for i, c := range todo {
 		label := fmt.Sprintf("Downloading %s (%d of %d, %s)", describe(c.ID), i+1, len(todo), humanBytes(c.Size))
 		l.status(label)
-		path, err := l.Source.Fetch(ctx, c, l.Paths.Cache(), l.progress)
+		path, err := l.src.Fetch(ctx, c, l.Paths.Cache(), l.progress)
 		if err != nil {
 			return err
 		}

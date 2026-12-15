@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/pack"
+
+	"github.com/Russianranger/multieq_x86/internal/rules"
 )
 
 func TestBuildManifestAndVerify(t *testing.T) {
@@ -114,5 +116,26 @@ func TestShipped(t *testing.T) {
 		if shipped(name) != want {
 			t.Errorf("shipped(%s) = %v", name, !want)
 		}
+	}
+}
+
+func TestRuleCatalog(t *testing.T) {
+	dir := t.TempDir()
+	header := filepath.Join(dir, "ruletypes.h")
+	os.WriteFile(header, []byte(`RULE_CATEGORY(Character)
+RULE_INT(Character, MaxLevel, 75, "Sets the highest level")
+RULE_BOOL(Character, PVP, false, "Player versus player")
+RULE_CATEGORY_END()`), 0o644)
+	out := filepath.Join(dir, "rule-catalog.json")
+	n, err := ruleCatalog(header, out, "test source", 2)
+	if err != nil || n != 2 {
+		t.Fatalf("%d, %v", n, err)
+	}
+	cat, err := rules.Load(out)
+	if err != nil || cat.Rules["Character:MaxLevel"].Default != "75" || cat.Source != "test source" {
+		t.Fatalf("%+v %v", cat, err)
+	}
+	if _, err := ruleCatalog(header, out, "", 3); err == nil {
+		t.Fatal("a short catalog was accepted")
 	}
 }

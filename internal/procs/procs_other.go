@@ -31,3 +31,9 @@ func FreeSpace(path string) (uint64, error) {
 	}
 	return st.Bavail * uint64(st.Bsize), nil
 }
+
+// Focus is only implemented on Windows.
+func Focus(int) bool { return false }
+
+// Drives lists the file system roots.
+func Drives() []string { return []string{"/"} }

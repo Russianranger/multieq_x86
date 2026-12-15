@@ -1,0 +1,170 @@
+// Package launchtest builds a fake server pack whose programs are one small Go
+// program, so the launcher's whole pipeline can run in tests on Linux.
+package launchtest
+
+import (
+	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Russianranger/multieq_x86/internal/pack"
+)
+
+// here is this package's folder.
+func here() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Dir(file)
+}
+
+// RecUI records what the launcher reports.
+type RecUI struct {
+	mu     sync.Mutex
+	status []string
+	logs   []string
+	Pick   string
+}
+
+// Status records a status line.
+func (u *RecUI) Status(s string) { u.mu.Lock(); u.status = append(u.status, s); u.mu.Unlock() }
+
+// Progress is ignored.
+func (u *RecUI) Progress(int64, int64) {}
+
+// Log records a log line.
+func (u *RecUI) Log(s string) { u.mu.Lock(); u.logs = append(u.logs, s); u.mu.Unlock() }
+
+// PickClientFolder answers with Pick.
+func (u *RecUI) PickClientFolder([]string) string { return u.Pick }
+
+// Joined returns every status and log line.
+func (u *RecUI) Joined() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return strings.Join(u.status, "\n") + "\n" + strings.Join(u.logs, "\n")
+}
+
+// BuildFake compiles the stand-in for every program the launcher runs.
+func BuildFake(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake programs are named like Linux programs")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not available")
+	}
+	out := filepath.Join(t.TempDir(), "fakebin")
+	cmd := exec.Command("go", "build", "-o", out, filepath.Join(here(), "..", "testdata", "fakebin"))
+	cmd.Dir = here()
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("building fakebin: %v\n%s", err, b)
+	}
+	return out
+}
+
+// ZipEntry is one file in a zip.
+type ZipEntry struct {
+	Name string
+	Body []byte
+	Exec bool
+}
+
+// WriteZip writes a zip file.
+func WriteZip(t *testing.T, path string, entries []ZipEntry) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, e := range entries {
+		h := &zip.FileHeader{Name: e.Name, Method: zip.Deflate}
+		mode := os.FileMode(0o644)
+		if e.Exec {
+			mode = 0o755
+		}
+		h.SetMode(mode)
+		w, err := zw.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write(e.Body)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+}
+
+// MakePack writes a complete fake server pack into a folder.
+func MakePack(t *testing.T, fake string, version string, createdAt ...string) string {
+	t.Helper()
+	bin, err := os.ReadFile(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	exe := func(name string) ZipEntry { return ZipEntry{Name: name, Body: bin, Exec: true} }
+	read := func(p string) []byte {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	zips := map[string][]ZipEntry{
+		pack.CompMariaDB: {exe("bin/mariadbd"), exe("bin/mariadb"), exe("bin/mariadb-admin"), exe("bin/mariadb-dump"),
+			exe("bin/mariadb-install-db"), exe("bin/mariadb-upgrade"), {Name: "COPYING", Body: []byte("GPL")}},
+		pack.CompPerl: {{Name: "perl/bin/perl.exe", Body: []byte("perl")}, {Name: "c/bin/libgcc.dll", Body: []byte("dll")}},
+		pack.CompServer: {exe("world.exe"), exe("loginserver.exe"), exe("ucs.exe"), exe("queryserv.exe"), exe("eqlaunch.exe"),
+			exe("shared_memory.exe"), exe("export_client_files.exe"),
+			{Name: "eqemu_config.json.example", Body: read(filepath.Join(here(), "..", "..", "eqemu", "testdata", "eqemu_config.json.example"))},
+			{Name: "login.json.example", Body: read(filepath.Join(here(), "..", "..", "eqemu", "testdata", "login.json.example"))},
+			{Name: "patch_RoF2.conf", Body: []byte("OP_x=0x1")}},
+		pack.CompMaps:   {{Name: "maps/base/qeynos.map", Body: []byte("map")}},
+		pack.CompQuests: {{Name: "quests/global/global_player.pl", Body: []byte("sub EVENT_SAY {}")}},
+		pack.CompClient: {{Name: "dinput8.dll", Body: []byte("dll")}, {Name: "uifiles/default/NMS_Wnd.xml", Body: []byte("<x/>")}},
+		pack.CompDatabase: {{Name: "release-peq.sql",
+			Body: read(filepath.Join(here(), "..", "..", "mariadb", "testdata", "release-peq-head.sql"))}},
+	}
+	m := &pack.Manifest{Schema: pack.SchemaVersion, Name: "Triptych", Version: version, Channel: "test", CreatedAt: "2026-12-11T00:00:00Z"}
+	if len(createdAt) > 0 {
+		m.CreatedAt = createdAt[0]
+	}
+	m.Server.LoginPort = 5999
+	m.Server.WorldDB = "release_peq"
+	m.Server.ZoneLauncher = "peq"
+	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompDatabase} {
+		file := id + "-" + version + ".zip"
+		p := filepath.Join(dir, file)
+		WriteZip(t, p, zips[id])
+		data := read(p)
+		sum := sha256.Sum256(data)
+		m.Components = append(m.Components, pack.Component{ID: id, File: file, Version: version, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))})
+	}
+	data, err := m.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, pack.ManifestFile), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// FreePort finds a free TCP port.
+func FreePort(t *testing.T) int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}

@@ -63,6 +63,7 @@ func main() {
 			return
 		}
 		checkConfig("eqemu_config.json")
+		go console("9002")
 		serve("9001")
 	case "loginserver":
 		checkConfig("login.json")
@@ -121,16 +122,78 @@ func client(args []string) {
 		}
 	case strings.Contains(sql, "IF(COUNT(*)=0,-1,0)"):
 		fmt.Println("-1")
+	case strings.Contains(sql, "TABLE_NAME,COALESCE(TABLE_ROWS"):
+		fmt.Println("account\t2\t16384\nrule_values\t1200\t65536")
 	case strings.Contains(sql, "information_schema.TABLES"):
 		fmt.Println("120")
 	case strings.Contains(sql, "DROP DATABASE"):
 		delete(st, "release_peq")
 	case strings.Contains(sql, "CREATE USER"):
+	case strings.Contains(sql, "FROM `release_peq`.rule_sets"):
+		fmt.Printf("1\t%X\n2\t%X\n", "default", "pop+")
+	case strings.Contains(sql, "varname='RuleSet'"):
+	case strings.Contains(sql, "CHARACTER_MAXIMUM_LENGTH"):
+		fmt.Println("65535")
+	case strings.Contains(sql, "HEX(COALESCE(notes,''))"):
+		fmt.Printf("1\t%X\t%X\t%X\n", "Character:MaxLevel", "75", "Level cap")
+		fmt.Printf("1\t%X\t%X\t%X\n", "World:ExpansionSettings", "16383", "")
+	case strings.Contains(sql, "'MultiEQ'"):
+		if !strings.Contains(sql, "START TRANSACTION") || !strings.Contains(sql, "COMMIT") {
+			fail("rule changes are not in one transaction")
+		}
+		st["rules_saved"] = true
+	case strings.Contains(sql, "READ ONLY"):
+		fmt.Println("answer\n42")
+	case strings.Contains(sql, "LEFT JOIN `release_peq`.account"):
+		fmt.Printf("5\t%X\t12\t4\t1\t%X\t%X\t2026-12-14 20:00\n", "Ranger", "qeynos", "dad")
+	case strings.Contains(sql, "FROM `release_peq`.account a ORDER BY"):
+		fmt.Printf("1\t%X\t0\t1\t2026-12-01\n", "dad")
+	case strings.Contains(sql, "UPDATE `release_peq`.account SET status="):
+		st["status_set"] = true
+	case strings.Contains(sql, "SELECT ruleset_id,HEX(rule_name)"):
+		// Character:MaxLevel = 75 in rule set 1
+		fmt.Println("1\t4368617261637465723A4D61784C6576656C\t3735")
+	case strings.Contains(sql, "INSERT INTO `release_peq`.rule_values"):
+		st["rules_restored"] = true
+	case strings.Contains(sql, "INSERT INTO `release_peq`.launcher"):
+		if !strings.Contains(sql, "'trasc'") {
+			fail("zone launcher row is not 'trasc'")
+		}
+		st["launcher_set"] = true
 	case strings.Contains(sql, "SELECT 1"):
 		fmt.Println("1")
 	}
 	b, _ := json.Marshal(st)
 	must(os.WriteFile(stateFile, b, 0o644))
+}
+
+// console is world's admin console: "worldshutdown now" saves the zones and exits.
+func console(port string) {
+	l, err := net.Listen("tcp", "127.0.0.1:"+port)
+	must(err)
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		go func(c net.Conn) {
+			fmt.Fprint(c, "Connection established from localhost, assuming admin\r\n> ")
+			r := bufio.NewReader(c)
+			for {
+				line, err := r.ReadString('\n')
+				if err != nil {
+					c.Close()
+					return
+				}
+				if strings.TrimSpace(line) == "worldshutdown now" {
+					fmt.Println("World is shutting down (fake)")
+					os.WriteFile("fake-clean-shutdown", nil, 0o644)
+					c.Close()
+					os.Exit(0)
+				}
+			}
+		}(c)
+	}
 }
 
 func checkConfig(name string) {

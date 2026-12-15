@@ -38,6 +38,30 @@ func DefaultClientSearchRoots() []string {
 	return roots
 }
 
+// ClientCandidate is a game folder found on this PC.
+type ClientCandidate struct {
+	Dir  string `json:"dir"`
+	RoF2 bool   `json:"rof2"`
+}
+
+// FindClientFolders looks for EverQuest game folders in the usual places.
+// Rain of Fear 2 folders come first.
+func (l *Launcher) FindClientFolders() []ClientCandidate {
+	roots := l.ClientSearchRoots
+	if roots == nil {
+		roots = DefaultClientSearchRoots()
+	}
+	var rof2, other []ClientCandidate
+	for _, d := range eqclient.FindClients(roots) {
+		if eqclient.IsRoF2(d) {
+			rof2 = append(rof2, ClientCandidate{Dir: d, RoF2: true})
+		} else {
+			other = append(other, ClientCandidate{Dir: d})
+		}
+	}
+	return append(rof2, other...)
+}
+
 // ensureClientDir makes sure a valid game folder is set, finding or asking for one.
 func (l *Launcher) ensureClientDir() error {
 	if eqclient.Validate(l.Settings.ClientDir) == nil {
@@ -65,7 +89,7 @@ func (l *Launcher) ensureClientDir() error {
 	} else {
 		dir = l.UI.PickClientFolder(found)
 		if dir == "" {
-			return fmt.Errorf("no game folder was chosen. Press Launch again and choose the folder that contains eqgame.exe")
+			return fmt.Errorf("no game folder was chosen. Choose the folder that contains eqgame.exe (Settings, Client) and try again")
 		}
 	}
 	if err := eqclient.Validate(dir); err != nil {
@@ -128,7 +152,7 @@ func (l *Launcher) prepareClientProgramIn(dir string) error {
 		return err
 	}
 	if needs && l.gameRunningIn(dir) {
-		return fmt.Errorf("EverQuest is running from %s and its eqgame.exe still needs preparing. Close it and press Launch again", dir)
+		return fmt.Errorf("EverQuest is running from %s and its eqgame.exe still needs preparing. Close it and press Play again", dir)
 	}
 	res, err := eqclient.PrepareExe(dir, led)
 	if err != nil {
@@ -219,35 +243,109 @@ func (l *Launcher) prepareClientDataIn(ctx context.Context, dir string, force bo
 }
 
 // RestoreClient puts back every game file the launcher changed.
-func (l *Launcher) RestoreClient() (string, error) {
-	if l.ServersRunning() || l.GamesRunning() > 0 {
-		return "", fmt.Errorf("stop the server and close the game first")
-	}
-	dir := l.Settings.ClientDir
-	if dir == "" {
-		return "", fmt.Errorf("no game folder is set")
-	}
-	if l.gameRunningIn(dir) {
-		return "", fmt.Errorf("EverQuest is running from %s; close it first", dir)
-	}
-	led, err := l.ledger()
-	if err != nil {
-		return "", err
-	}
-	restored, removed, err := led.Restore(dir)
-	if err != nil {
-		return "", err
-	}
-	if l.installed == nil {
-		if in, err := state.LoadInstalled(l.Paths.InstalledFile()); err == nil {
-			l.installed = in
+func (l *Launcher) RestoreClient() (msg string, err error) {
+	err = l.Do(context.Background(), "Restoring the original game files", func(context.Context) error {
+		if l.ServersRunning() || l.GamesRunning() > 0 {
+			return fmt.Errorf("stop the server and close the game first")
 		}
-	}
-	if l.installed != nil {
+		dir := l.Settings.ClientDir
+		if dir == "" {
+			return fmt.Errorf("no game folder is set")
+		}
+		if l.gameRunningIn(dir) {
+			return fmt.Errorf("EverQuest is running from %s; close it first", dir)
+		}
+		led, err := l.ledger()
+		if err != nil {
+			return err
+		}
+		restored, removed, err := led.Restore(dir)
+		if err != nil {
+			return err
+		}
 		l.installed.Client = state.ClientState{Dir: dir}
 		_ = l.saveInstalled()
+		msg = fmt.Sprintf("Restored %d files and removed %d added files in %s.", restored, removed, dir)
+		l.logf("%s", msg)
+		return nil
+	})
+	return msg, err
+}
+
+// PrepareClient patches and fills the game folder without opening the game.
+// The spell files come from the database, so they are written now only when
+// the server runs; otherwise at the next start.
+func (l *Launcher) PrepareClient(ctx context.Context) error {
+	return l.Do(ctx, "Preparing the game folder", func(ctx context.Context) error {
+		if err := l.ensureClientDir(); err != nil {
+			return err
+		}
+		if !l.complete(l.manifestOrEmpty()) {
+			if err := l.preparePack(ctx); err != nil {
+				return err
+			}
+		}
+		if err := l.prepareClientProgram(); err != nil {
+			return err
+		}
+		if l.ServersRunning() {
+			return l.prepareClientData(ctx, false)
+		}
+		l.status("The game folder is prepared; the spell files are added when the server starts")
+		return nil
+	})
+}
+
+func (l *Launcher) manifestOrEmpty() *pack.Manifest {
+	if l.manifest != nil {
+		return l.manifest
 	}
-	return fmt.Sprintf("Restored %d files and removed %d added files in %s.", restored, removed, dir), nil
+	return &pack.Manifest{}
+}
+
+// StartClient opens another EverQuest window. The server must be running.
+func (l *Launcher) StartClient(ctx context.Context) error {
+	return l.Do(ctx, "Opening EverQuest", func(ctx context.Context) error {
+		if !l.ServersRunning() {
+			return errors.New("start the server first, or press Play to start both")
+		}
+		if err := l.ensureClientDir(); err != nil {
+			return err
+		}
+		if err := l.prepareClientProgram(); err != nil {
+			return err
+		}
+		if err := l.prepareClientData(ctx, false); err != nil {
+			return err
+		}
+		return l.startGame()
+	})
+}
+
+// StopClient closes every EverQuest window the launcher opened.
+func (l *Launcher) StopClient() int {
+	l.mu.Lock()
+	games := append([]*procs.Proc(nil), l.games...)
+	l.mu.Unlock()
+	n := 0
+	for _, g := range games {
+		if !g.Exited() {
+			g.Kill()
+			n++
+		}
+	}
+	l.changed()
+	return n
+}
+
+// FocusGame brings an open EverQuest window to the front.
+func (l *Launcher) FocusGame() bool {
+	for _, pid := range l.GamePIDs() {
+		if procs.Focus(pid) {
+			return true
+		}
+	}
+	return false
 }
 
 // gameCommand returns the program and arguments that open the game.
@@ -276,14 +374,37 @@ func (l *Launcher) startGame() error {
 	l.changed()
 	l.logf("EverQuest is open. At the login screen, type any account name and password: the first login creates the account.")
 	l.status("EverQuest is running")
-	go func() {
-		<-g.Done()
-		l.changed()
-		time.Sleep(2 * time.Second)
-		if l.GamesRunning() == 0 && l.Settings.StopServersWithGame && l.ServersRunning() && !l.launching.Load() {
-			l.logf("The game was closed; stopping the server.")
-			l.StopServers(context.Background())
-		}
-	}()
+	go l.stopAfterGame(g)
 	return nil
+}
+
+// stopAfterGame stops the server once the last game window closes (when the
+// setting says so). A task that is still running, such as an editor query,
+// is waited for rather than skipped.
+func (l *Launcher) stopAfterGame(g *procs.Proc) {
+	<-g.Done()
+	l.changed()
+	time.Sleep(2 * time.Second)
+	for i := 0; i < 300; i++ {
+		l.mu.Lock()
+		stopWithGame := l.Settings.StopServersWithGame
+		l.mu.Unlock()
+		if l.GamesRunning() > 0 || !stopWithGame || !l.ServersRunning() {
+			return
+		}
+		if !l.Busy() {
+			if i == 0 || l.ServerState() == Running {
+				l.logf("The game was closed; stopping the server.")
+			}
+			err := l.StopServer(context.Background())
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, ErrBusy) {
+				l.logf("%v", err)
+				return
+			}
+		}
+		time.Sleep(time.Second)
+	}
 }

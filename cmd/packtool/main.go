@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/pack"
+	"github.com/Russianranger/multieq_x86/internal/rules"
 )
 
 type multiFlag []string
@@ -312,7 +313,7 @@ func deps(dir, system string, copyFrom, runtimeDirs []string) (copied, problems 
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps [flags]")
+		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps|rules [flags]")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
@@ -329,6 +330,10 @@ func main() {
 	fs.Var(&runtimes, "runtime-dir", "folder whose DLLs will be on PATH at run time, e.g. Perl's bin (deps, repeatable)")
 	var compVersions multiFlag
 	fs.Var(&compVersions, "component-version", "id=version for a component (repeatable)")
+	header := fs.String("header", "", "the server's common/ruletypes.h (rules)")
+	out := fs.String("out", "", "where to write rule-catalog.json (rules)")
+	label := fs.String("source", "", "what the rules were read from, shown in the editor (rules)")
+	minRules := fs.Int("min", 1000, "fail when fewer rules are found (rules)")
 	fs.Parse(os.Args[2:])
 
 	switch os.Args[1] {
@@ -355,6 +360,12 @@ func main() {
 		if err := verify(*dir); err != nil {
 			fail(err)
 		}
+	case "rules":
+		n, err := ruleCatalog(*header, *out, *label, *minRules)
+		if err != nil {
+			fail(err)
+		}
+		fmt.Printf("wrote %d rules to %s\n", n, *out)
 	case "deps":
 		copied, problems, err := deps(*dir, *system, search, runtimes)
 		if err != nil {
@@ -368,9 +379,29 @@ func main() {
 		}
 		fmt.Println("every imported DLL is present")
 	default:
-		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps [flags]")
+		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps|rules [flags]")
 		os.Exit(2)
 	}
+}
+
+// ruleCatalog reads every rule (type, default and description) from the
+// server's ruletypes.h, for the launcher's gameplay editor.
+func ruleCatalog(header, out, label string, min int) (int, error) {
+	if header == "" || out == "" {
+		return 0, errors.New("rules needs -header and -out")
+	}
+	text, err := os.ReadFile(header)
+	if err != nil {
+		return 0, err
+	}
+	if label == "" {
+		label = filepath.Base(header)
+	}
+	cat := rules.Parse(string(text), label)
+	if len(cat.Rules) < min {
+		return 0, fmt.Errorf("found only %d rules in %s (expected at least %d): has the file format changed?", len(cat.Rules), header, min)
+	}
+	return len(cat.Rules), cat.Save(out)
 }
 
 func fail(err error) {

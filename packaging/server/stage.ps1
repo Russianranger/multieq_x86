@@ -1,7 +1,7 @@
 # Collects the built Triptych server into server-<version>.zip: the programs
 # and their DLLs, the opcode files, the defaults the server reads from its own
-# folder, and the two config examples the launcher fills in. Debug symbols go
-# into symbols-<version>.zip.
+# folder, the gameplay rule catalog, and the two config examples the launcher
+# fills in. Debug symbols go into symbols-<version>.zip.
 #
 # Every DLL the programs import must be next to them or part of Windows: DLLs
 # from the vcpkg dependencies and the Visual C++ runtime (which a home PC may
@@ -63,6 +63,11 @@ Copy-Item (Join-Path $srv 'loginserver\login_util\*.conf') $stage
 foreach ($f in 'plugin.pl', 'mime.types', 'log.ini') {
     Copy-Item (Join-Path $srv "utils\defaults\$f") $stage
 }
+
+# Every gameplay rule with its type, default and description, for the
+# launcher's rules editor.
+& $PackTool rules -header (Join-Path $srv 'common\ruletypes.h') -out (Join-Path $stage 'rule-catalog.json') -source "Triptych server $Version"
+if ($LASTEXITCODE -ne 0) { throw 'reading the gameplay rules from ruletypes.h failed' }
 
 # Config examples the launcher fills in (database account, ports, secrets).
 Copy-Item (Join-Path $srv 'eqemu_config.json.example') $stage

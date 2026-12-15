@@ -1,52 +1,63 @@
 # MultiEQ
 
-One-button Windows launcher for the **Triptych Triumvirate** EverQuest server
-([Russianranger/Triptych-Triumvirate](https://github.com/Russianranger/Triptych-Triumvirate)).
-Press **Launch** and it downloads the server, sets up its database, starts it,
-prepares the game folder and opens EverQuest, all on one Windows PC.
+Windows launcher for the **Triptych Triumvirate** EverQuest server
+([Russianranger/Triptych-Triumvirate](https://github.com/Russianranger/Triptych-Triumvirate)),
+built like the [TRASC Android launcher](https://github.com/Russianranger/trasc-server-android):
+the same Play / Manage / Customize / Settings layout, themes and artwork, on a
+Windows PC. Press **Play** and it downloads the server, sets up its portable
+database, starts it, prepares the game folder and opens EverQuest.
+
+Only the **Triptych (TRASC Custom)** world is available for now; Traditional
+EQEmu and TAKP are listed as coming later.
 
 ## For the player
 
 You need Windows 10 or 11 (64-bit) and the **Rain of Fear 2** EverQuest client
-(the folder with `eqgame.exe`). The first launch needs about 6 GB of free disk
+(the folder with `eqgame.exe`). The first start needs about 6 GB of free disk
 space and downloads about 1.5 GB.
 
 1. Download [**MultiEQ.exe**](https://github.com/Russianranger/multieq_x86/releases/latest/download/MultiEQ.exe)
    and put it anywhere, for example on the Desktop.
 2. Double-click it. Windows may say the program is from an unknown publisher,
    because it is not code-signed: choose **More info**, then **Run anyway**.
-3. Press **Launch**. The first time, it asks where EverQuest is installed and
-   then works for a while (the world database takes several minutes to load).
-   Later launches take under a minute.
+   The launcher opens in its own window (a Microsoft Edge app window).
+3. Choose your EverQuest folder (MultiEQ suggests the ones it finds), then press
+   **Play**. The first time it works for a while: the world database takes
+   several minutes to load. Later starts take seconds.
 4. At the EverQuest login screen, type any account name and password. The
    first login creates the account; use the same ones next time.
 
-Closing EverQuest stops the server. Pressing **Launch** while the server is
-running opens another EverQuest window.
+When you leave the game, the server and its database stop. Closing the
+launcher window also stops them once nobody is playing; while the game runs,
+the server stays up and MultiEQ can be opened again at any time.
 
 Windows Firewall may ask whether the server programs may use the network.
 For playing on this PC either answer works.
 
-**More ▾** has the other options: use test builds, keep the server running
-after the game closes, open the database backups, and **Restore the original
-game files**, which undoes every change MultiEQ made to the game folder.
+### The window
 
-## What Launch does
+| Area | What is there |
+| --- | --- |
+| **Play** | the main button (Set up and play, Play Triptych, Return to game) and the world's readiness checklist |
+| **Controls** (top right) | start, restart and stop the server; start or close the game; Database, Server and Client status |
+| **Manage** | Setup (each step on its own, importing your own database), Server (status, network address for other PCs, zone workers), Updates & builds, Backups & files |
+| **Customize** | Gameplay rules (every server rule with its description, checked before saving), Players (accounts, characters, game master status), Database (SQL editor, tables) |
+| **Settings** | Client (game folder, restore the original game files), Repairs, Logs (live activity, log files, export for help), Launcher theme (Default, Necromancer, Monk, 1999) |
 
-1. Finds the newest server pack among this repository's releases (one GitHub
-   request; when offline it uses what is installed).
-2. Downloads what changed, checks each file's SHA-256, and installs it under
-   `C:\MultiEQ`.
-3. Prepares the game folder: patches `eqgame.exe` for the server's 1440-slot
-   spell book, copies the add-on (`dinput8.dll`) and UI files, and points
-   `eqhost.txt` at this PC. Every original is backed up first.
-4. Starts a private MariaDB (port 3307, this PC only), loads the world database
-   the first time, and backs it up before a new server version updates it.
-5. Starts the login server, world, chat, query server and zones, then opens
-   EverQuest.
+### The portable database
 
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-Publishing server packs and launcher builds: [docs/RELEASING.md](docs/RELEASING.md).
+The world lives in a portable MariaDB inside the MultiEQ folder: nothing is
+installed into Windows and nothing runs as a service. It starts when the server
+starts and stops when the server stops. The editors under Customize can work
+while the server is off: the database then opens for a moment and closes by
+itself after two idle minutes (or at once with **Stop database now**).
+
+### Where things are
+
+Everything is in `C:\MultiEQ` (one folder per world, `worlds\triptych`):
+server, database, backups and settings. To keep everything beside the program
+instead (a USB drive, say), put an empty file named `MultiEQ.portable` next to
+`MultiEQ.exe`; the data then goes into `MultiEQ-data` beside it.
 
 ## Building
 
@@ -60,9 +71,20 @@ GOOS=windows GOARCH=amd64 go build -o multieqctl.exe ./cmd/multieqctl
 
 `multieqctl` is the console version of the launcher, used by CI to boot every
 server pack before it is published (`multieqctl -pack-dir dist -no-client -smoke 120s launch`).
+`MultiEQ.exe -selftest` checks that the window loads (CI runs it on Windows).
+
+To look at the window without Windows, run
+`MULTIEQ_UI_DEMO=/tmp/demo.url go test ./internal/web -run TestUIDemo -timeout 60m`
+and open the address it writes; it drives a stand-in server.
+
+How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Publishing server packs and launcher builds: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Credits and licences
 
+- The look, the artwork and the theme palettes come from the TRASC Android
+  launcher (same author). The Cinzel and Crimson Pro fonts are under the SIL
+  Open Font License (`internal/web/ui/fonts`).
 - The 1440-slot spell book patch is a Go port of
   [thezerodivide/SpellbookSizeUpdate](https://github.com/thezerodivide/SpellbookSizeUpdate)
   (MIT, see `internal/spellbook/LICENSE-SpellbookSizeUpdate`).

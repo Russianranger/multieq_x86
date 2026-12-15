@@ -33,6 +33,7 @@ type Instance struct {
 	RootPassword string
 	Lines        func(string) // optional: server and tool output
 
+	mu   sync.Mutex // guards proc: the window reads Running while tasks start and stop it
 	proc *procs.Proc
 }
 
@@ -155,8 +156,23 @@ func (m *Instance) Initialize(ctx context.Context) error {
 	return nil
 }
 
+func (m *Instance) process() *procs.Proc {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.proc
+}
+
+func (m *Instance) setProcess(p *procs.Proc) {
+	m.mu.Lock()
+	m.proc = p
+	m.mu.Unlock()
+}
+
 // Running reports whether the instance started by Start is still running.
-func (m *Instance) Running() bool { return m.proc != nil && !m.proc.Exited() }
+func (m *Instance) Running() bool {
+	p := m.process()
+	return p != nil && !p.Exited()
+}
 
 // Start runs the server and waits until it answers queries.
 func (m *Instance) Start(ctx context.Context) error {
@@ -178,10 +194,10 @@ func (m *Instance) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	m.proc = p
+	m.setProcess(p)
 	if err := procs.WaitTCP(ctx, m.Port, 3*time.Minute, p); err != nil {
 		p.Kill()
-		m.proc = nil
+		m.setProcess(nil)
 		return fmt.Errorf("the database did not start: %w (see mariadb.log)", err)
 	}
 	deadline := time.Now().Add(time.Minute)
@@ -192,7 +208,7 @@ func (m *Instance) Start(ctx context.Context) error {
 		}
 		if time.Now().After(deadline) || p.Exited() {
 			p.Kill()
-			m.proc = nil
+			m.setProcess(nil)
 			return fmt.Errorf("the database started but does not accept the saved password: %w", qerr)
 		}
 		select {
@@ -205,11 +221,12 @@ func (m *Instance) Start(ctx context.Context) error {
 
 // Stop shuts the server down cleanly, and kills it if that does not work.
 func (m *Instance) Stop(ctx context.Context) error {
-	if m.proc == nil {
+	p := m.process()
+	if p == nil {
 		return nil
 	}
-	defer func() { m.proc = nil }()
-	if m.proc.Exited() {
+	defer m.setProcess(nil)
+	if p.Exited() {
 		return nil
 	}
 	var adminErr error
@@ -223,10 +240,10 @@ func (m *Instance) Stop(ctx context.Context) error {
 		wait = 10 * time.Second
 	}
 	select {
-	case <-m.proc.Done():
+	case <-p.Done():
 		return nil
 	case <-time.After(wait):
-		m.proc.Kill()
+		p.Kill()
 		if adminErr != nil {
 			return fmt.Errorf("the database was stopped without a clean shutdown (%v)", adminErr)
 		}
@@ -284,6 +301,74 @@ func (m *Instance) Query(ctx context.Context, sql string) (string, error) {
 }
 
 var identRe = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+// ValidName reports whether s is a plain database or table name.
+func ValidName(s string) bool { return identRe.MatchString(s) }
+
+// QueryRows runs SQL against database and returns the column names and up to
+// maxRows rows of its last result. Values are unescaped from the client's
+// batch format; NULL stays the text NULL.
+func (m *Instance) QueryRows(ctx context.Context, database, sql string, maxRows int) (cols []string, rows [][]string, truncated bool, err error) {
+	if database != "" && !identRe.MatchString(database) {
+		return nil, nil, false, fmt.Errorf("invalid database name %q", database)
+	}
+	exe, err := m.clientExe()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	args := []string{"--batch"}
+	if database != "" {
+		args = append(args, "--database="+database)
+	}
+	var out bytes.Buffer
+	if err := m.run(ctx, 5*time.Minute, exe, args, strings.NewReader(sql+"\n"), &out, ""); err != nil {
+		return nil, nil, false, err
+	}
+	text := strings.ReplaceAll(out.String(), "\r\n", "\n")
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if len(lines) == 0 || lines[0] == "" {
+		return nil, nil, false, nil
+	}
+	cols = splitBatch(lines[0])
+	for _, line := range lines[1:] {
+		if len(rows) >= maxRows {
+			truncated = true
+			break
+		}
+		rows = append(rows, splitBatch(line))
+	}
+	return cols, rows, truncated, nil
+}
+
+// splitBatch splits one batch-mode line on tabs and undoes its escapes.
+func splitBatch(line string) []string {
+	parts := strings.Split(line, "\t")
+	for i, p := range parts {
+		if !strings.Contains(p, `\`) {
+			continue
+		}
+		var b strings.Builder
+		for j := 0; j < len(p); j++ {
+			if p[j] == '\\' && j+1 < len(p) {
+				j++
+				switch p[j] {
+				case 'n':
+					b.WriteByte('\n')
+				case 't':
+					b.WriteByte('\t')
+				case '0':
+					b.WriteByte(0)
+				default:
+					b.WriteByte(p[j])
+				}
+				continue
+			}
+			b.WriteByte(p[j])
+		}
+		parts[i] = b.String()
+	}
+	return parts
+}
 
 func quoteString(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
@@ -407,6 +492,42 @@ func (m *Instance) Dump(ctx context.Context, db, dest string) error {
 	if err := errors.Join(exeErr, cerr, gerr, ferr); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("backing up the database failed: %w", err)
+	}
+	return os.Rename(tmp, dest)
+}
+
+// DumpTables writes a gzip-compressed backup of some tables of a database,
+// starting with a USE statement so it restores into that database.
+func (m *Instance) DumpTables(ctx context.Context, db string, tables []string, dest string) error {
+	if !identRe.MatchString(db) {
+		return fmt.Errorf("invalid database name %q", db)
+	}
+	for _, t := range tables {
+		if !identRe.MatchString(t) {
+			return fmt.Errorf("invalid table name %q", t)
+		}
+	}
+	exe, err := m.dumpExe()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+	tmp := dest + ".part"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	gz, _ := gzip.NewWriterLevel(f, gzip.BestSpeed)
+	fmt.Fprintf(gz, "USE `%s`;\n", db)
+	args := append([]string{"--single-transaction", "--hex-blob", db}, tables...)
+	exeErr := m.run(ctx, 30*time.Minute, exe, args, nil, gz, "mariadb-dump.log")
+	gerr := gz.Close()
+	ferr := f.Close()
+	if err := errors.Join(exeErr, gerr, ferr); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("backing up %s failed: %w", strings.Join(tables, ", "), err)
 	}
 	return os.Rename(tmp, dest)
 }

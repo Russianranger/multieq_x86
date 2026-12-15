@@ -40,11 +40,12 @@ type Spec struct {
 
 // Proc is a started program.
 type Proc struct {
-	Name string
-	cmd  *exec.Cmd
-	done chan struct{}
-	err  error
-	log  *os.File
+	Name    string
+	cmd     *exec.Cmd
+	done    chan struct{}
+	err     error
+	log     *os.File
+	started time.Time
 }
 
 // Start launches spec.
@@ -94,6 +95,7 @@ func Start(spec Spec) (*Proc, error) {
 		return nil, fmt.Errorf("could not start %s: %w", spec.Name, err)
 	}
 	p.cmd = started
+	p.started = time.Now()
 	cmd = started
 	go func() {
 		p.err = cmd.Wait()
@@ -107,6 +109,9 @@ func Start(spec Spec) (*Proc, error) {
 
 // Pid returns the process id.
 func (p *Proc) Pid() int { return p.cmd.Process.Pid }
+
+// Started returns when the program was started.
+func (p *Proc) Started() time.Time { return p.started }
 
 // Done is closed when the program exits.
 func (p *Proc) Done() <-chan struct{} { return p.done }

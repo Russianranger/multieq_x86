@@ -3,6 +3,7 @@
 //
 //	multieqctl [flags] launch          set up, start the server and open the game
 //	multieqctl [flags] restore-client  put back the original game files
+//	multieqctl [flags] status          print what the launcher window shows, as JSON
 //	multieqctl version
 //
 // With -no-client only the server is set up and started. With -smoke the
@@ -12,6 +13,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -77,8 +79,9 @@ func (c *consoleUI) PickClientFolder(found []string) string {
 
 func main() {
 	var (
-		dataDir    = flag.String("data", "", "data folder (default: the launcher's)")
-		settings   = flag.String("settings", "", "settings file (default: the launcher's)")
+		root       = flag.String("root", "", "MultiEQ folder (default: the launcher's, C:\\MultiEQ)")
+		dataDir    = flag.String("data", "", "use this world folder directly instead of the MultiEQ folder's")
+		settings   = flag.String("settings", "", "settings file (default: settings.json in the world folder)")
 		packDir    = flag.String("pack-dir", "", "install the pack in this folder instead of downloading one")
 		repo       = flag.String("repo", "", "GitHub repository with server packs (owner/name)")
 		testBuilds = flag.Bool("test-builds", false, "allow test builds (pre-releases) of the server")
@@ -86,11 +89,11 @@ func main() {
 		noClient   = flag.Bool("no-client", false, "set up and start only the server")
 		offline    = flag.Bool("offline", false, "do not check for a newer server pack")
 		smoke      = flag.Duration("smoke", 0, "check the running server for this long, then stop it and exit")
-		dbPort     = flag.Int("db-port", 0, "MariaDB port (default 3307)")
+		dbPort     = flag.Int("db-port", 0, "MariaDB port (default 13306)")
 		quiet      = flag.Bool("quiet", false, "do not print server output")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: multieqctl [flags] launch|restore-client|version\n\n")
+		fmt.Fprintf(os.Stderr, "usage: multieqctl [flags] launch|restore-client|status|version\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -104,12 +107,15 @@ func main() {
 		return
 	}
 	_ = procs.Init()
-	l, err := app.Load(app.Options{DataDir: *dataDir, SettingsPath: *settings})
+	l, in, err := app.Load(app.Options{Root: *root, WorldDir: *dataDir, SettingsPath: *settings})
 	if err != nil {
 		fail(err)
 	}
 	ui := &consoleUI{start: time.Now(), lastPct: -1, quietLog: *quiet}
 	l.UI = ui
+	for _, n := range in.Notes {
+		ui.Log(n)
+	}
 	if *repo != "" {
 		l.Settings.ReleaseRepo = *repo
 	}
@@ -131,6 +137,9 @@ func main() {
 	}
 
 	switch cmd {
+	case "status":
+		out, _ := json.MarshalIndent(l.Snapshot(), "", "  ")
+		fmt.Println(string(out))
 	case "restore-client":
 		msg, err := l.RestoreClient()
 		if err != nil {
@@ -150,11 +159,14 @@ func main() {
 		if *smoke > 0 {
 			err := smokeTest(ctx, l, *smoke)
 			l.StopServers(context.Background())
+			if err == nil {
+				err = checkStopped(l)
+			}
 			if err != nil {
 				dumpLogs(l.Paths.Logs())
 				fail(err)
 			}
-			fmt.Println("Smoke test passed.")
+			fmt.Println("Smoke test passed: the server booted, world saved the zones at shutdown, and the database stopped with the server.")
 			return
 		}
 		fmt.Println("The server is running. Press Ctrl+C to stop it.")
@@ -187,6 +199,26 @@ func smokeTest(ctx context.Context, l *launch.Launcher, d time.Duration) error {
 	}
 	zones, _ := procs.List([]string{"zone.exe"})
 	fmt.Printf("%d zone processes running.\n", len(zones))
+	return nil
+}
+
+// checkStopped makes sure the stop went the way it should: world shut the
+// zones down through its console, and nothing (the database included) is
+// left running from the world folder.
+func checkStopped(l *launch.Launcher) error {
+	if !l.LastStopClean() {
+		return fmt.Errorf("world did not shut the zones down through its console (127.0.0.1:%d)", eqemu.TelnetPort)
+	}
+	if running, _, _ := l.DatabaseState(); running {
+		return fmt.Errorf("the database kept running after the server stopped")
+	}
+	names := append([]string{"mariadbd.exe", "mysqld.exe"}, eqemu.Programs...)
+	left, _ := procs.List(names)
+	for _, p := range left {
+		if strings.HasPrefix(strings.ToLower(p.Path), strings.ToLower(l.Paths.Data)) {
+			return fmt.Errorf("%s (process %d) is still running after the stop", p.Name, p.PID)
+		}
+	}
 	return nil
 }
 

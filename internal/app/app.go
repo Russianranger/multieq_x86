@@ -1,9 +1,23 @@
-// Package app wires the launcher together for the two programs: MultiEQ.exe
-// (the window) and multieqctl (the console version used for testing).
+// Package app finds the MultiEQ folder and wires the launcher together for the
+// two programs: MultiEQ.exe (the window) and multieqctl (the console version
+// used for testing).
+//
+// Everything lives in one folder, C:\MultiEQ by default:
+//
+//	worlds\triptych\   the Triptych world: server, portable MariaDB, backups…
+//	ui\                the launcher window's browser profile
+//	run\               the running launcher's address (one launcher at a time)
+//
+// Putting an empty file named MultiEQ.portable (or a MultiEQ-data folder) next
+// to MultiEQ.exe keeps everything in MultiEQ-data beside the program instead,
+// for a launcher that lives on a USB drive or in a folder of its own.
+// %LOCALAPPDATA%\MultiEQ\location.json remembers where the folder is.
 package app
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,13 +26,27 @@ import (
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/buildinfo"
+	"github.com/Russianranger/multieq_x86/internal/eqemu"
 	"github.com/Russianranger/multieq_x86/internal/fetch"
 	"github.com/Russianranger/multieq_x86/internal/ghrel"
 	"github.com/Russianranger/multieq_x86/internal/launch"
+	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
-// ConfigDir is where settings.json lives: %LOCALAPPDATA%\MultiEQ on Windows.
+const (
+	// World is the only world profile so far: the Triptych (TRASC Custom) server.
+	World = "triptych"
+	// PortableMarker next to MultiEQ.exe turns portable mode on.
+	PortableMarker = "MultiEQ.portable"
+	// PortableFolder is the data folder in portable mode.
+	PortableFolder = "MultiEQ-data"
+	// LocationFile in the config folder remembers the data folder.
+	LocationFile = "location.json"
+)
+
+// ConfigDir is %LOCALAPPDATA%\MultiEQ on Windows. It only remembers where the
+// data folder is.
 func ConfigDir() (string, error) {
 	if runtime.GOOS == "windows" {
 		if v := os.Getenv("LOCALAPPDATA"); v != "" {
@@ -32,25 +60,33 @@ func ConfigDir() (string, error) {
 	return filepath.Join(d, "MultiEQ"), nil
 }
 
-// DefaultDataDir picks the data folder for a new install: C:\MultiEQ when it
-// can be created (a short path with no spaces or non-English letters, which
-// the server tools handle best), otherwise a folder under the user profile.
-func DefaultDataDir(configDir string) string {
+// DefaultRoot picks the folder for a new install: C:\MultiEQ when it can be
+// created (a short path with no spaces or non-English letters, which the
+// server tools handle best), otherwise the config folder.
+func DefaultRoot(configDir string) string {
 	if runtime.GOOS == "windows" {
 		drive := os.Getenv("SystemDrive")
 		if drive == "" {
 			drive = "C:"
 		}
 		dir := drive + `\MultiEQ`
-		if err := os.MkdirAll(dir, 0o755); err == nil {
-			probe := filepath.Join(dir, ".write-test")
-			if err := os.WriteFile(probe, nil, 0o644); err == nil {
-				os.Remove(probe)
-				return dir
-			}
+		if writable(dir) {
+			return dir
 		}
 	}
-	return filepath.Join(configDir, "data")
+	return configDir
+}
+
+func writable(dir string) bool {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	probe := filepath.Join(dir, ".write-test")
+	if err := os.WriteFile(probe, nil, 0o644); err != nil {
+		return false
+	}
+	os.Remove(probe)
+	return true
 }
 
 // ASCIIPath reports whether a path has only plain ASCII characters.
@@ -63,46 +99,219 @@ func ASCIIPath(p string) bool {
 	return true
 }
 
-// Options override where settings and data are kept.
+// Options override where things are kept (tests and multieqctl).
 type Options struct {
-	DataDir      string // use this data folder
-	SettingsPath string // use this settings file
+	Root         string // the MultiEQ folder
+	WorldDir     string // a world folder used directly (multieqctl -data)
+	SettingsPath string // the settings file (multieqctl -settings)
+	ExeDir       string // where MultiEQ.exe is, for portable mode (default: the running program's folder)
+	ConfigDir    string // default: ConfigDir()
+	DefaultRoot  string // the folder for a new install (default: DefaultRoot(ConfigDir))
 }
 
-// Load reads (or creates) the settings and builds a Launcher.
-func Load(o Options) (*launch.Launcher, error) {
-	cfg, err := ConfigDir()
+// Install says where this launcher keeps its files.
+type Install struct {
+	Root     string   // the MultiEQ folder ("" when a world folder was given directly)
+	Portable bool     // kept beside MultiEQ.exe
+	World    string   // the world's folder
+	Settings string   // the world's settings file
+	Notes    []string // what was done to an older layout, for the log
+}
+
+// UIProfile is the browser profile of the launcher window.
+func (in *Install) UIProfile() string { return filepath.Join(in.base(), "ui") }
+
+// RunFile holds the running launcher's address.
+func (in *Install) RunFile() string { return filepath.Join(in.base(), "run", "ui.json") }
+
+func (in *Install) base() string {
+	if in.Root != "" {
+		return in.Root
+	}
+	return in.World
+}
+
+type location struct {
+	Root string `json:"root"`
+}
+
+// Locate finds (or picks) the MultiEQ folder and moves a v0.1 layout into it.
+func Locate(o Options) (*Install, error) {
+	if o.WorldDir != "" {
+		world, err := filepath.Abs(o.WorldDir)
+		if err != nil {
+			return nil, err
+		}
+		in := &Install{World: world, Settings: filepath.Join(world, "settings.json")}
+		if o.SettingsPath != "" {
+			in.Settings = o.SettingsPath
+		}
+		return in, nil
+	}
+	cfg := o.ConfigDir
+	if cfg == "" {
+		var err error
+		if cfg, err = ConfigDir(); err != nil {
+			return nil, err
+		}
+	}
+	exeDir := o.ExeDir
+	if exeDir == "" {
+		if exe, err := os.Executable(); err == nil {
+			exeDir = filepath.Dir(exe)
+		}
+	}
+	in := &Install{}
+	remember := false
+	legacy := filepath.Join(cfg, "settings.json")
+	switch {
+	case o.Root != "":
+		in.Root = o.Root
+	case exeDir != "" && (exists(filepath.Join(exeDir, PortableMarker)) || isDir(filepath.Join(exeDir, PortableFolder))):
+		in.Root, in.Portable = filepath.Join(exeDir, PortableFolder), true
+	default:
+		var loc location
+		if b, err := os.ReadFile(filepath.Join(cfg, LocationFile)); err == nil && json.Unmarshal(b, &loc) == nil && loc.Root != "" {
+			in.Root = loc.Root
+		} else if old, err := state.ReadSettings(legacy); err == nil && old.DataDir != "" {
+			in.Root = old.DataDir // MultiEQ 0.1 kept its data folder in the settings
+			remember = true
+		} else if o.DefaultRoot != "" {
+			in.Root, remember = o.DefaultRoot, true
+		} else {
+			in.Root, remember = DefaultRoot(cfg), true
+		}
+	}
+	root, err := filepath.Abs(in.Root)
 	if err != nil {
 		return nil, err
 	}
-	settingsPath := filepath.Join(cfg, "settings.json")
+	in.Root = root
+	in.World = filepath.Join(root, "worlds", World)
+	in.Settings = filepath.Join(in.World, "settings.json")
 	if o.SettingsPath != "" {
-		settingsPath = o.SettingsPath
-		cfg = filepath.Dir(settingsPath)
+		in.Settings = o.SettingsPath
 	}
-	dataOverride := o.DataDir
-	var defaultData string
-	if dataOverride != "" {
-		defaultData = dataOverride
-	} else if _, err := os.Stat(settingsPath); errors.Is(err, os.ErrNotExist) {
-		defaultData = DefaultDataDir(cfg)
+	if err := os.MkdirAll(in.World, 0o755); err != nil {
+		return nil, fmt.Errorf("could not create %s: %w", in.World, err)
 	}
-	s, _, err := state.LoadSettings(settingsPath, defaultData)
+	notes, err := migrateV01(root, in.World, legacy, in.Settings, !in.Portable)
+	in.Notes = notes
 	if err != nil {
 		return nil, err
 	}
-	if dataOverride != "" {
-		s.DataDir = dataOverride
+	if remember {
+		if err := state.SaveJSON(filepath.Join(cfg, LocationFile), location{Root: root}); err != nil {
+			in.Notes = append(in.Notes, "Could not remember the data folder: "+err.Error())
+		}
 	}
-	if s.DataDir == "" {
-		s.DataDir = DefaultDataDir(cfg)
+	return in, nil
+}
+
+// v01Entries are what MultiEQ 0.1 kept directly in its data folder, and where
+// each goes in the world's folder now.
+var v01Entries = [][2]string{
+	{"installed.json", "installed.json"},
+	{"pack-manifest.json", "pack-manifest.json"},
+	{"cache", "cache"},
+	{"runtime", "runtime"},
+	{"data", "database"},
+	{"server", "server"},
+	{"backups", "backups"},
+	{"client-backup", "client-backup"},
+	{"logs", "logs"},
+}
+
+// migrateV01 moves a MultiEQ 0.1 data folder's contents into the world's
+// folder (a rename on the same drive: nothing is copied) and takes over its
+// settings file.
+func migrateV01(root, world, legacySettings, settings string, useLegacy bool) ([]string, error) {
+	var notes []string
+	var moving [][2]string
+	for _, e := range v01Entries {
+		if exists(filepath.Join(root, e[0])) {
+			moving = append(moving, e)
+		}
+	}
+	if len(moving) > 0 {
+		// A server left running by the old launcher would keep its files locked.
+		names := append([]string{"mariadbd.exe", "mysqld.exe"}, eqemu.Programs...)
+		if killed, _ := procs.KillUnder(root, names); len(killed) > 0 {
+			notes = append(notes, fmt.Sprintf("Closed %d server programs left running by the old launcher.", len(killed)))
+		}
+	}
+	for _, e := range moving {
+		from, to := filepath.Join(root, e[0]), filepath.Join(world, e[1])
+		if exists(to) {
+			notes = append(notes, fmt.Sprintf("Left %s where it is: %s already exists.", from, to))
+			continue
+		}
+		if err := renameRetry(from, to); err != nil {
+			return notes, fmt.Errorf("moving %s to %s failed: %w. Close any server window or program using it (or restart the PC) and open MultiEQ again", from, to, err)
+		}
+		notes = append(notes, fmt.Sprintf("Moved %s to %s.", from, to))
+	}
+	if len(moving) > 0 {
+		os.RemoveAll(filepath.Join(root, ".staging"))
+	}
+	if useLegacy && exists(legacySettings) && !exists(settings) {
+		data, err := os.ReadFile(legacySettings)
+		if err != nil {
+			return notes, err
+		}
+		if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+			return notes, err
+		}
+		if err := os.WriteFile(settings, data, 0o600); err != nil {
+			return notes, err
+		}
+		bak := strings.TrimSuffix(legacySettings, ".json") + ".v0.1.json.bak"
+		if err := os.Rename(legacySettings, bak); err != nil {
+			return notes, err
+		}
+		notes = append(notes, "Moved the settings into "+settings+" (the old file is kept as "+bak+").")
+	}
+	return notes, nil
+}
+
+// renameRetry renames, retrying briefly: antivirus scanners hold new files open
+// for a moment on Windows.
+func renameRetry(from, to string) error {
+	var err error
+	for i := 0; i < 5; i++ {
+		if err = os.Rename(from, to); err == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(i+1) * 300 * time.Millisecond)
+	}
+	return err
+}
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func isDir(p string) bool { fi, err := os.Stat(p); return err == nil && fi.IsDir() }
+
+// Load finds the folders, reads (or creates) the world's settings and builds
+// the Launcher for the Triptych world.
+func Load(o Options) (*launch.Launcher, *Install, error) {
+	in, err := Locate(o)
+	if err != nil {
+		return nil, in, err
+	}
+	s, _, err := state.LoadSettings(in.Settings, World)
+	if err != nil {
+		return nil, in, err
+	}
+	if s.DataDir != "" {
+		return nil, in, errors.New("the settings still name an old data folder")
 	}
 	return &launch.Launcher{
-		Paths:        launch.Paths{Data: s.DataDir},
+		Profile:      World,
+		Paths:        launch.Paths{Data: in.World},
 		Settings:     s,
-		SettingsPath: settingsPath,
+		SettingsPath: in.Settings,
 		Source:       GitHub(s),
-	}, nil
+	}, in, nil
 }
 
 // GitHub returns the default pack source: the newest server pack published in

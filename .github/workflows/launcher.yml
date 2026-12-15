@@ -53,14 +53,15 @@ jobs:
           go build -trimpath -ldflags "$flags" -o bin/multieqctl.exe ./cmd/multieqctl
           ./bin/multieqctl.exe version
           ls -l bin
-      - name: Window self test
+      - name: Window self test (loads the window in headless Edge)
         shell: pwsh
         run: |
           $p = Start-Process -FilePath bin/MultiEQ.exe -ArgumentList '-selftest' -PassThru
-          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw 'the window did not close within 60 seconds' }
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'the self test did not finish within 90 seconds' }
           $report = Join-Path ([IO.Path]::GetTempPath()) 'MultiEQ-selftest.txt'
           if (Test-Path $report) { Get-Content $report }
           if ($p.ExitCode -ne 0) { throw "the window self test failed (exit code $($p.ExitCode))" }
+          if (-not (Select-String -Path $report -Pattern 'drew the window' -Quiet)) { throw 'no browser loaded the window' }
       - uses: actions/upload-artifact@v4
         with:
           name: launcher
@@ -86,8 +87,8 @@ jobs:
           set -euo pipefail
           ver="${GITHUB_REF_NAME#launcher-v}"
           cat > notes.md <<EOF
-          **Download [MultiEQ.exe](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/MultiEQ.exe)**, put it anywhere (the Desktop is fine) and double-click it.
-          Press **Launch**: the first time it downloads the Triptych server (about 1.5 GB), sets up its database and asks where EverQuest (Rain of Fear 2) is installed.
+          **Download [MultiEQ.exe](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/MultiEQ.exe)**, put it anywhere (the Desktop is fine) and double-click it. The launcher opens in its own window.
+          Choose your EverQuest (Rain of Fear 2) folder and press **Play**: the first time it downloads the Triptych server (about 1.5 GB) and sets up its portable database. Updating from MultiEQ 0.1 moves your data into C:\\MultiEQ\\worlds\\triptych by itself.
 
           Windows may warn that the program is from an unknown publisher, because it is not code-signed. Choose *More info*, then *Run anyway*.
 

@@ -163,3 +163,16 @@ func TestDumpWritesGzip(t *testing.T) {
 		t.Fatal("temporary file left behind")
 	}
 }
+
+func TestSplitBatch(t *testing.T) {
+	got := splitBatch(`a\tb` + "\t" + `line1\nline2` + "\t" + `back\\slash` + "\t" + "NULL")
+	want := []string{"a\tb", "line1\nline2", `back\slash`, "NULL"}
+	if len(got) != len(want) {
+		t.Fatalf("got %q", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("field %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}

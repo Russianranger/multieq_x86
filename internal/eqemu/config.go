@@ -83,6 +83,11 @@ func RenderWorldConfig(template []byte, in ConfigInput) ([]byte, error) {
 		{"server.qsdatabase.password", in.DBPassword},
 		{"server.qsdatabase.db", in.DBName},
 		{"server.auto_database_updates", true},
+		// The launcher shuts the world down through its console, so the zones
+		// save their state; only this PC may reach it.
+		{"server.world.telnet.ip", "127.0.0.1"},
+		{"server.world.telnet.port", strconv.Itoa(TelnetPort)},
+		{"server.world.telnet.enabled", "true"},
 	}
 	// loginserver1 is ignored by world while "loginserver" exists; keep it consistent anyway.
 	if _, ok := o.get("server.world.loginserver1"); ok {

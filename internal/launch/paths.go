@@ -5,17 +5,23 @@ import (
 	"path/filepath"
 )
 
-// Paths names the folders inside the data folder (C:\MultiEQ by default).
+// Paths names the folders inside one world's folder
+// (C:\MultiEQ\worlds\triptych by default). Everything the world needs lives
+// here, the portable MariaDB and its data included, so the folder can be
+// moved or copied as a whole while the server is stopped.
 //
+//	settings.json     choices and generated passwords
+//	installed.json    what is installed       pack-manifest.json  the installed pack
 //	cache\            downloaded pack files
 //	runtime\perl\     Strawberry Perl for quest scripts
-//	runtime\mariadb\  MariaDB programs
+//	runtime\mariadb\  portable MariaDB programs (no service, no installer)
 //	runtime\client\   files copied into the game folder (dinput8.dll, UI files)
-//	data\             MariaDB settings; data\mysql holds the databases
-//	server\           the server programs, maps, quests, configs and logs
-//	backups\          database backups taken before updates
+//	database\         my.ini, client.cnf and mysql\ (the databases)
+//	server\           server programs, maps, quests, configs and server logs
+//	backups\          database backups
 //	client-backup\    originals of every game file the launcher changed
-//	logs\             the launcher's own logs and the server consoles
+//	logs\             launcher log, server consoles, MariaDB logs
+//	exports\          log bundles and other files made for the user
 type Paths struct{ Data string }
 
 func (p Paths) join(parts ...string) string {
@@ -28,18 +34,21 @@ func (p Paths) Perl() string          { return p.join("runtime", "perl") }
 func (p Paths) MariaDB() string       { return p.join("runtime", "mariadb") }
 func (p Paths) MariaDBBin() string    { return p.join("runtime", "mariadb", "bin") }
 func (p Paths) ClientOverlay() string { return p.join("runtime", "client") }
-func (p Paths) DBConf() string        { return p.join("data") }
-func (p Paths) DBData() string        { return p.join("data", "mysql") }
+func (p Paths) DBConf() string        { return p.join("database") }
+func (p Paths) DBData() string        { return p.join("database", "mysql") }
 func (p Paths) Server() string        { return p.join("server") }
 func (p Paths) Backups() string       { return p.join("backups") }
 func (p Paths) ClientBackup() string  { return p.join("client-backup") }
 func (p Paths) Logs() string          { return p.join("logs") }
+func (p Paths) Exports() string       { return p.join("exports") }
+func (p Paths) SettingsFile() string  { return p.join("settings.json") }
 func (p Paths) InstalledFile() string { return p.join("installed.json") }
 func (p Paths) ManifestFile() string  { return p.join("pack-manifest.json") }
+func (p Paths) RulesJournal() string  { return p.join("backups", "rules-pending.json") }
 
 // Ensure creates the folders that must always exist.
 func (p Paths) Ensure() error {
-	for _, d := range []string{p.Data, p.Cache(), p.Logs(), p.Backups()} {
+	for _, d := range []string{p.Data, p.Cache(), p.Logs(), p.Backups(), p.Exports()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}

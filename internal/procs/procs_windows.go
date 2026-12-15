@@ -20,9 +20,50 @@ var (
 	procAssignProcessToJobObject   = kernel32.NewProc("AssignProcessToJobObject")
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
 	procGetDiskFreeSpaceExW        = kernel32.NewProc("GetDiskFreeSpaceExW")
+	procGetLogicalDrives           = kernel32.NewProc("GetLogicalDrives")
 	procGetExtendedTcpTable        = iphlpapi.NewProc("GetExtendedTcpTable")
 	procGetExtendedUdpTable        = iphlpapi.NewProc("GetExtendedUdpTable")
+	user32                         = syscall.NewLazyDLL("user32.dll")
+	procEnumWindows                = user32.NewProc("EnumWindows")
+	procGetWindowThreadProcessId   = user32.NewProc("GetWindowThreadProcessId")
+	procIsWindowVisible            = user32.NewProc("IsWindowVisible")
+	procIsIconic                   = user32.NewProc("IsIconic")
+	procShowWindow                 = user32.NewProc("ShowWindow")
+	procSetForegroundWindow        = user32.NewProc("SetForegroundWindow")
 )
+
+var (
+	focusMu     sync.Mutex
+	focusPID    uint32
+	focusWindow uintptr
+	enumWindows = syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		var pid uint32
+		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		if pid == focusPID {
+			if v, _, _ := procIsWindowVisible.Call(hwnd); v != 0 {
+				focusWindow = hwnd
+				return 0
+			}
+		}
+		return 1
+	})
+)
+
+// Focus brings the main window of process pid to the front.
+func Focus(pid int) bool {
+	focusMu.Lock()
+	defer focusMu.Unlock()
+	focusPID, focusWindow = uint32(pid), 0
+	procEnumWindows.Call(enumWindows, 0)
+	if focusWindow == 0 {
+		return false
+	}
+	if iconic, _, _ := procIsIconic.Call(focusWindow); iconic != 0 {
+		procShowWindow.Call(focusWindow, 9) // SW_RESTORE
+	}
+	r, _, _ := procSetForegroundWindow.Call(focusWindow)
+	return r != 0
+}
 
 const (
 	jobObjectExtendedLimitInformationClass = 9
@@ -307,4 +348,17 @@ func FreeSpace(path string) (uint64, error) {
 		return 0, err
 	}
 	return avail, nil
+}
+
+// Drives lists the drive roots (C:\, D:\, …) without touching the drives, so
+// an empty DVD drive does not stall the list.
+func Drives() []string {
+	mask, _, _ := procGetLogicalDrives.Call()
+	var out []string
+	for i := 0; i < 26; i++ {
+		if mask&(1<<uint(i)) != 0 {
+			out = append(out, string(rune('A'+i))+`:\`)
+		}
+	}
+	return out
 }

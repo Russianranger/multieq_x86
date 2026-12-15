@@ -7,3 +7,10 @@
 *.ps1 text eol=crlf
 # Test fixtures are compared byte for byte.
 internal/**/testdata/** -text
+# The launcher window's files are embedded in the program as they are.
+*.webp binary
+*.ttf binary
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.svg text eol=lf
