@@ -102,6 +102,19 @@ func WindowArgs(url, profile string, headless bool) []string {
 	return append(args, "--app="+url)
 }
 
+// skipFirstRun marks the window's browser profile as set up, so Edge does not
+// show its welcome pages in the launcher window ("First Run" is the file
+// Chromium-based browsers check; --no-first-run alone is not always enough).
+func skipFirstRun(profile string) {
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		return
+	}
+	marker := filepath.Join(profile, "First Run")
+	if _, err := os.Stat(marker); os.IsNotExist(err) {
+		os.WriteFile(marker, nil, 0o600)
+	}
+}
+
 // Browser is a program that can show the window.
 type Browser struct {
 	Name string
@@ -113,6 +126,7 @@ type Browser struct {
 // browser it used ("" for the default browser).
 func OpenWindow(url, profile string) (string, error) {
 	if b, ok := FindBrowser(); ok {
+		skipFirstRun(profile)
 		cmd := exec.Command(b.Path, WindowArgs(url, profile, false)...)
 		prepare(cmd)
 		if err := cmd.Start(); err == nil {

@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,11 +116,37 @@ func NewToken() string {
 // New creates the server and makes it the launcher's UI.
 func New(l *launch.Launcher, info Info, token string) *Server {
 	s := &Server{L: l, Info: info, Token: token, assets: Assets(), clients: map[*client]struct{}{}, quit: make(chan struct{})}
-	s.files = http.FileServer(http.FS(s.assets))
+	s.files = typed(http.FileServer(http.FS(s.assets)))
 	l.UI = s
 	l.OnChange(s.markDirty)
 	go s.pump()
 	return s
+}
+
+// contentTypes are set by the launcher itself: on Windows the registry decides
+// what Go would send, and a wrong type for app.js or app.css (the page is
+// served with nosniff) would leave the window blank.
+var contentTypes = map[string]string{
+	".html": "text/html; charset=utf-8",
+	".js":   "text/javascript; charset=utf-8",
+	".css":  "text/css; charset=utf-8",
+	".svg":  "image/svg+xml",
+	".webp": "image/webp",
+	".ttf":  "font/ttf",
+	".txt":  "text/plain; charset=utf-8",
+}
+
+func typed(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if strings.HasSuffix(p, "/") {
+			p += "index.html"
+		}
+		if ct, ok := contentTypes[strings.ToLower(path.Ext(p))]; ok {
+			w.Header().Set("Content-Type", ct)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Listen binds 127.0.0.1 on a free port.

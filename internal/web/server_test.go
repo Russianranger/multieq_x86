@@ -78,8 +78,13 @@ func TestRequestsNeedTheTokenAndALocalHost(t *testing.T) {
 		res.Body.Close()
 		return res
 	}
-	if res := get("/", nil); res.StatusCode != 200 || !strings.Contains(res.Header.Get("Content-Security-Policy"), "script-src 'self'") {
-		t.Fatalf("page: %d %q", res.StatusCode, res.Header.Get("Content-Security-Policy"))
+	if res := get("/", nil); res.StatusCode != 200 || !strings.Contains(res.Header.Get("Content-Security-Policy"), "script-src 'self'") || res.Header.Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Fatalf("page: %d %q %q", res.StatusCode, res.Header.Get("Content-Security-Policy"), res.Header.Get("Content-Type"))
+	}
+	for file, want := range map[string]string{"/app.js": "text/javascript; charset=utf-8", "/app.css": "text/css; charset=utf-8", "/art/fantasy-landscape.webp": "image/webp", "/fonts/cinzel.ttf": "font/ttf"} {
+		if res := get(file, nil); res.StatusCode != 200 || res.Header.Get("Content-Type") != want {
+			t.Errorf("%s: %d %q", file, res.StatusCode, res.Header.Get("Content-Type"))
+		}
 	}
 	if res := get("/api/state", nil); res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("state without token: %d", res.StatusCode)
