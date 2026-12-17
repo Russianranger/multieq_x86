@@ -75,9 +75,12 @@ func main() {
 			must(os.WriteFile(filepath.Join("shared", f), []byte("x"), 0o644))
 		}
 	case "export_client_files":
-		must(os.MkdirAll("export", 0o755))
+		// Like the real tool: it writes into export\ but cannot create the
+		// folder, and only logs when it cannot (exit code 0).
 		for _, f := range []string{"spells_us.txt", "dbstr_us.txt", "SkillCaps.txt", "BaseData.txt"} {
-			must(os.WriteFile(filepath.Join("export", f), []byte("exported "+f), 0o644))
+			if err := os.WriteFile(filepath.Join("export", f), []byte("exported "+f), 0o644); err != nil {
+				fmt.Printf("Export |   Error    | Unable to open export/%s to write, skipping.\n", f)
+			}
 		}
 	case "ucs", "queryserv", "eqlaunch":
 		time.Sleep(time.Hour)

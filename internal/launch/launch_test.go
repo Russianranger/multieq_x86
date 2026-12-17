@@ -19,10 +19,13 @@ func newLauncher(t *testing.T, packDir, dataDir string, ui *launchtest.RecUI) *L
 	s := state.NewSettings("triptych")
 	s.DBPort = launchtest.FreePort(t)
 	s.NoDailyBackup = true
-	return &Launcher{
+	l := &Launcher{
 		Profile: "triptych", Paths: Paths{Data: dataDir}, Settings: s,
 		Source: &DirSource{Dir: packDir}, UI: ui, ShutdownWait: 15 * time.Second,
 	}
+	// A failed test must not leave stand-in servers holding the ports.
+	t.Cleanup(func() { l.StopServers(context.Background()); l.Close() })
+	return l
 }
 
 func TestLaunchServerOnlyThenUpdate(t *testing.T) {
@@ -303,6 +306,26 @@ func TestDatabaseOnlyRunsWhenNeeded(t *testing.T) {
 	snap := l.Snapshot()
 	if snap.Database.State != "on" || snap.Database.Mode != DBMaintenance || !snap.Database.Imported || snap.Server.State != Stopped {
 		t.Fatalf("snapshot: %+v", snap.Database)
+	}
+
+	// Starting the server while an editor has the database open closes it
+	// cleanly first (an update may replace its files) instead of treating it
+	// as a leftover, and the server then runs with its own database.
+	stops := strings.Count(ui.Joined(), "Stopping the database")
+	if err := l.StartServer(ctx); err != nil {
+		t.Fatalf("start with the editor database open: %v\n%s", err, ui.Joined())
+	}
+	if running, mode, _ := l.DatabaseState(); !running || mode != DBServer {
+		t.Fatalf("database running=%v mode=%q after the server started", running, mode)
+	}
+	if strings.Count(ui.Joined(), "Stopping the database") != stops+1 || strings.Contains(ui.Joined(), "leftover") {
+		t.Fatalf("the editor database was not closed cleanly before the start:\n%s", ui.Joined())
+	}
+	if err := l.StopServer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Rules(ctx, 0); err != nil {
+		t.Fatal(err)
 	}
 	if snap.Pack.Installed != "v1" || !snap.Pack.Complete {
 		t.Fatalf("pack: %+v", snap.Pack)

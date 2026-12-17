@@ -30,7 +30,7 @@ func newTestServer(t *testing.T, l *launch.Launcher) (*Server, *httptest.Server)
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(ts.URL, "http://"))
 	p, _ := strconv.Atoi(port)
 	s.SetPort(p)
-	t.Cleanup(func() { s.Close(); ts.Close(); l.Close() })
+	t.Cleanup(func() { s.Close(); ts.Close(); l.StopServers(context.Background()); l.Close() })
 	return s, ts
 }
 

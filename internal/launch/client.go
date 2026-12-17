@@ -206,7 +206,11 @@ func (l *Launcher) prepareClientDataIn(ctx context.Context, dir string, force bo
 	}
 	if force || missing || cs.ExportedFor != l.manifest.Version {
 		lay := l.layout()
+		// The export tool writes into server\export but cannot create it.
 		os.RemoveAll(lay.Export())
+		if err := os.MkdirAll(lay.Export(), 0o755); err != nil {
+			return err
+		}
 		if err := l.runTool(ctx, eqemu.ExportStep(), nil); err != nil {
 			return err
 		}

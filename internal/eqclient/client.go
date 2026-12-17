@@ -217,7 +217,7 @@ func CopyDataFiles(exportDir, clientDir string, l *Ledger) error {
 	for _, name := range DataFiles {
 		src := filepath.Join(exportDir, name)
 		if _, err := os.Stat(src); err != nil {
-			return fmt.Errorf("the server did not export %s: %w", name, err)
+			return fmt.Errorf("the server's export tool did not write %s (its log is console-export-client-files.log under Settings, Logs)", name)
 		}
 		for _, rel := range []string{name, filepath.Join("Resources", name)} {
 			if err := l.Touch(clientDir, rel); err != nil {

@@ -18,7 +18,7 @@ func startCmd(cmd *exec.Cmd, _ bool) (*exec.Cmd, error) { return cmd, cmd.Start(
 func List([]string) ([]ProcessInfo, error) { return nil, nil }
 
 // KillUnder is only implemented on Windows.
-func KillUnder(string, []string) ([]ProcessInfo, error) { return nil, nil }
+func KillUnder(string, []string, ...int) ([]ProcessInfo, error) { return nil, nil }
 
 // PortOwners is only implemented on Windows.
 func PortOwners([]int, []int) ([]PortUse, error) { return nil, nil }

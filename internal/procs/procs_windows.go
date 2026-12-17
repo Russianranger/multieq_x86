@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -236,8 +237,9 @@ func under(path, dir string) bool {
 
 // KillUnder ends every process named in names whose executable lives inside
 // dir: programs left over from an earlier session. It never touches programs
-// elsewhere on the computer.
-func KillUnder(dir string, names []string) ([]ProcessInfo, error) {
+// elsewhere on the computer, nor the processes listed in keep (the launcher's
+// own running programs).
+func KillUnder(dir string, names []string, keep ...int) ([]ProcessInfo, error) {
 	procs, err := List(names)
 	if err != nil {
 		return nil, err
@@ -245,7 +247,7 @@ func KillUnder(dir string, names []string) ([]ProcessInfo, error) {
 	var killed []ProcessInfo
 	var errs []error
 	for _, p := range procs {
-		if !under(p.Path, dir) {
+		if !under(p.Path, dir) || slices.Contains(keep, p.PID) {
 			continue
 		}
 		h, err := syscall.OpenProcess(processTerminate|syscall.SYNCHRONIZE, false, uint32(p.PID))

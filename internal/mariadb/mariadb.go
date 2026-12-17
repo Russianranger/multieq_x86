@@ -168,6 +168,14 @@ func (m *Instance) setProcess(p *procs.Proc) {
 	m.mu.Unlock()
 }
 
+// PID is the running server's process id, or 0.
+func (m *Instance) PID() int {
+	if p := m.process(); p != nil && !p.Exited() {
+		return p.Pid()
+	}
+	return 0
+}
+
 // Running reports whether the instance started by Start is still running.
 func (m *Instance) Running() bool {
 	p := m.process()

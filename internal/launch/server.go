@@ -82,6 +82,11 @@ func (l *Launcher) preparePack(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A database open for an editor is ours, not a leftover; it is closed
+	// cleanly, since the update may replace its files.
+	if running, mode, _ := l.DatabaseState(); running && mode == DBMaintenance {
+		l.stopDatabase(ctx)
+	}
 	l.status("Closing anything left over from last time")
 	l.stopStrays()
 	if err := l.installComponents(ctx, m); err != nil {
@@ -188,13 +193,37 @@ func (l *Launcher) saveManifest(m *pack.Manifest) error {
 // run from this world's folder).
 func (l *Launcher) stopStrays() {
 	names := append([]string{"mariadbd.exe", "mysqld.exe"}, eqemu.Programs...)
-	killed, err := procs.KillUnder(l.Paths.Data, names)
+	killed, err := procs.KillUnder(l.Paths.Data, names, l.ownPIDs()...)
 	for _, k := range killed {
 		l.logf("Closed a leftover %s (process %d).", k.Name, k.PID)
 	}
 	if err != nil {
 		l.logf("Could not close every leftover program: %v", err)
 	}
+}
+
+// ownPIDs are the programs this launcher started and still runs.
+func (l *Launcher) ownPIDs() []int {
+	var pids []int
+	l.mu.Lock()
+	for _, p := range l.services {
+		if !p.Exited() {
+			pids = append(pids, p.Pid())
+		}
+	}
+	for _, g := range l.games {
+		if !g.Exited() {
+			pids = append(pids, g.Pid())
+		}
+	}
+	db := l.db
+	l.mu.Unlock()
+	if db != nil {
+		if pid := db.PID(); pid != 0 {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
 
 func (l *Launcher) configInput(m *pack.Manifest) eqemu.ConfigInput {
