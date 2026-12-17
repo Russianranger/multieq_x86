@@ -524,6 +524,9 @@ func (l *Launcher) buildAddon(ctx context.Context) (*AddonBuild, error) {
 		return nil, fmt.Errorf("the add-on source has no %s", addon.OptionsFile)
 	}
 	patched, changed, unknown := addon.ApplyOptions(original, st.Options)
+	if changed == nil {
+		changed = []string{}
+	}
 	if len(unknown) > 0 {
 		l.logf("This add-on source has no switch named %s; ignored.", strings.Join(unknown, ", "))
 	}
