@@ -106,6 +106,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "build-addon failed (exit code $LASTEXITCODE)" }
           $dll = Get-Item (Join-Path $env:RUNNER_TEMP 'dinput8.dll')
           if ($dll.Length -lt 100KB) { throw "dinput8.dll is only $($dll.Length) bytes" }
+          $log = Join-Path $world 'logs\console-client-addon.log'
+          $warnings = @(Select-String -Path $log -Pattern ': warning ' | ForEach-Object { ($_.Line -split ': warning ')[1].Split(':')[0] } | Group-Object | Sort-Object Count -Descending)
+          Write-Host "Compiler warnings: $(($warnings | Measure-Object Count -Sum).Sum)"
+          $warnings | Select-Object -First 10 | ForEach-Object { Write-Host "  $($_.Count) x $($_.Name)" }
       - name: Build again with the downloaded compiler
         shell: pwsh
         run: |
