@@ -354,7 +354,17 @@ jobs:
           [MariaDB](https://mariadb.org/download/) (GPL-2.0), [Strawberry Perl](https://strawberryperl.com/) (Artistic/GPL).
           Booted on a Windows runner before publishing.
           EOF
-          gh release create "$VERSION" dist/*.zip dist/manifest.json \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Server pack $VERSION" --notes-file notes.md --latest=false "${pre[@]}"
+          publish() {
+            gh release create "$VERSION" dist/*.zip dist/manifest.json \
+              --repo "$GITHUB_REPOSITORY" --target "$1" \
+              --title "Server pack $VERSION" --notes-file notes.md --latest=false "${pre[@]}"
+          }
+          # GitHub will not let this workflow tag a commit that changes a
+          # workflow file once that commit is no longer a branch head; the
+          # pack is then tagged at the branch head (the launcher only reads
+          # the release's files, and the notes name the commit built).
+          if ! publish "$GITHUB_SHA"; then
+            echo "::warning::Could not tag ${GITHUB_SHA::7}; tagging the head of $GITHUB_REF_NAME instead"
+            publish "$GITHUB_REF_NAME"
+          fi
           echo "Published [$VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION)" >> "$GITHUB_STEP_SUMMARY"
