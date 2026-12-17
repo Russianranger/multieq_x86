@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,6 +106,28 @@ func (t Toolchain) Env(base []string) []string {
 	return env
 }
 
+// missingFiles lists files a 32-bit DLL build needs that the toolchain lacks.
+func (t Toolchain) missingFiles() []string {
+	kit := filepath.Join(t.Dir, "Windows Kits", "10")
+	var missing []string
+	for _, p := range []string{
+		t.CL(), t.Link(),
+		filepath.Join(t.msvcDir(), "include", "vcruntime.h"),
+		filepath.Join(t.msvcDir(), "lib", "x86", "libcmt.lib"),
+		filepath.Join(kit, "Include", t.SDK, "um", "windows.h"),
+		filepath.Join(kit, "Include", t.SDK, "shared", "minwindef.h"),
+		filepath.Join(kit, "Include", t.SDK, "ucrt", "stdio.h"),
+		filepath.Join(kit, "Lib", t.SDK, "um", "x86", "kernel32.lib"),
+		filepath.Join(kit, "Lib", t.SDK, "ucrt", "x86", "libucrt.lib"),
+	} {
+		if _, err := os.Stat(p); err != nil {
+			rel, _ := filepath.Rel(t.Dir, p)
+			missing = append(missing, rel)
+		}
+	}
+	return missing
+}
+
 // Load returns the toolchain unpacked in dir.
 func Load(dir string) (Toolchain, error) {
 	var t Toolchain
@@ -157,6 +180,8 @@ type channelFile struct {
 
 type vsPackage struct {
 	ID           string                     `json:"id"`
+	Version      string                     `json:"version"`
+	Chip         string                     `json:"chip"`
 	Language     string                     `json:"language"`
 	Payloads     []payload                  `json:"payloads"`
 	Dependencies map[string]json.RawMessage `json:"dependencies"`
@@ -344,21 +369,61 @@ func (p *Plan) optionalPackages() []string {
 
 // sdkInstallers are the Windows SDK parts for desktop programs (headers for
 // every architecture, as some headers only come with those, and the 32-bit
-// libraries).
-var sdkInstallers = []string{
-	"Windows SDK for Windows Store Apps Headers-x86_en-us.msi",
-	"Windows SDK for Windows Store Apps Headers OnecoreUap-x86_en-us.msi",
-	"Windows SDK for Windows Store Apps Libs-x86_en-us.msi",
-	"Universal CRT Headers Libraries and Sources-x86_en-us.msi",
-	"Windows SDK Desktop Headers x86-x86_en-us.msi",
-	"Windows SDK Desktop Headers x64-x86_en-us.msi",
-	"Windows SDK Desktop Headers arm-x86_en-us.msi",
-	"Windows SDK Desktop Headers arm64-x86_en-us.msi",
-	"Windows SDK OnecoreUap Headers x86-x86_en-us.msi",
-	"Windows SDK OnecoreUap Headers x64-x86_en-us.msi",
-	"Windows SDK OnecoreUap Headers arm-x86_en-us.msi",
-	"Windows SDK OnecoreUap Headers arm64-x86_en-us.msi",
-	"Windows SDK Desktop Libs x86-x86_en-us.msi",
+// libraries), by the name of their .msi without its "-<processor>_en-us.msi"
+// ending. The required ones are what a 32-bit DLL cannot be built without.
+var sdkInstallers = []struct {
+	name     string
+	required bool
+}{
+	{"Windows SDK for Windows Store Apps Headers", false},
+	{"Windows SDK for Windows Store Apps Headers OnecoreUap", false},
+	{"Windows SDK for Windows Store Apps Libs", false},
+	{"Universal CRT Headers Libraries and Sources", true},
+	{"Windows SDK Desktop Headers x86", true},
+	{"Windows SDK Desktop Headers x64", false},
+	{"Windows SDK Desktop Headers arm", false},
+	{"Windows SDK Desktop Headers arm64", false},
+	{"Windows SDK OnecoreUap Headers x86", false},
+	{"Windows SDK OnecoreUap Headers x64", false},
+	{"Windows SDK OnecoreUap Headers arm", false},
+	{"Windows SDK OnecoreUap Headers arm64", false},
+	{"Windows SDK Desktop Libs x86", true},
+}
+
+var msiName = regexp.MustCompile(`^(.+)-(x86|x64|arm64|arm)_en-us\.msi$`)
+
+func baseName(fileName string) string {
+	if i := strings.LastIndexAny(fileName, `\/`); i >= 0 {
+		return fileName[i+1:]
+	}
+	return fileName
+}
+
+// sdkMSIs finds the installers of sdkInstallers in a package, preferring the
+// ones for x86, then x64 (msiexec cannot unpack an ARM installer on a PC).
+func sdkMSIs(pk vsPackage) (msis []payload, missing []string) {
+	found := map[string]map[string]payload{}
+	for _, pl := range pk.Payloads {
+		m := msiName.FindStringSubmatch(strings.ToLower(baseName(pl.FileName)))
+		if m == nil {
+			continue
+		}
+		if found[m[1]] == nil {
+			found[m[1]] = map[string]payload{}
+		}
+		found[m[1]][m[2]] = pl
+	}
+	for _, want := range sdkInstallers {
+		byChip := found[strings.ToLower(want.name)]
+		if pl, ok := byChip["x86"]; ok {
+			msis = append(msis, pl)
+		} else if pl, ok := byChip["x64"]; ok {
+			msis = append(msis, pl)
+		} else if want.required {
+			missing = append(missing, want.name)
+		}
+	}
+	return msis, missing
 }
 
 func (p *Plan) first(id string) (vsPackage, bool) {
@@ -374,28 +439,60 @@ func (p *Plan) first(id string) (vsPackage, bool) {
 	return vsPackage{}, false
 }
 
-// sdkPackage is the package holding the SDK's .msi and .cab files.
-func (p *Plan) sdkPackage() (vsPackage, error) {
+// sdkPackage is the package holding the SDK's .msi and .cab files: of the
+// SDK component's dependencies and the packages named after that SDK, in each
+// of their variants, the one with all the required installers and the most
+// of the others.
+func (p *Plan) sdkPackage() (vsPackage, []payload, error) {
+	ids := map[string]bool{}
 	for _, prefix := range []string{"microsoft.visualstudio.component.windows11sdk.", "microsoft.visualstudio.component.windows10sdk."} {
-		comp, ok := p.first(prefix + p.SDKVersion)
-		if !ok {
-			continue
-		}
-		deps := make([]string, 0, len(comp.Dependencies))
-		for dep := range comp.Dependencies {
-			deps = append(deps, dep)
-		}
-		sort.Strings(deps)
-		for _, dep := range deps {
-			l := strings.ToLower(dep)
-			if strings.HasPrefix(l, "win10sdk_") || strings.HasPrefix(l, "win11sdk_") {
-				if pk, ok := p.first(dep); ok {
-					return pk, nil
-				}
+		for _, comp := range p.packages[prefix+p.SDKVersion] {
+			for dep := range comp.Dependencies {
+				ids[strings.ToLower(dep)] = true
 			}
 		}
 	}
-	return vsPackage{}, fmt.Errorf("Microsoft's package list has no installers for Windows SDK %s", p.SDKVersion)
+	for id := range p.packages {
+		if (strings.HasPrefix(id, "win10sdk_") || strings.HasPrefix(id, "win11sdk_")) && strings.HasSuffix(id, "."+p.SDKVersion) {
+			ids[id] = true
+		}
+	}
+	sorted := make([]string, 0, len(ids))
+	for id := range ids {
+		sorted = append(sorted, id)
+	}
+	sort.Strings(sorted)
+	var best vsPackage
+	var bestMSIs []payload
+	var seen []string
+	for _, id := range sorted {
+		for _, pk := range p.packages[id] {
+			msis, missing := sdkMSIs(pk)
+			label := pk.ID
+			if pk.Chip != "" {
+				label += " (" + pk.Chip + ")"
+			}
+			seen = append(seen, fmt.Sprintf("%s: %d installers", label, len(msis)))
+			if len(missing) == 0 && len(msis) > len(bestMSIs) {
+				best, bestMSIs = pk, msis
+			}
+		}
+	}
+	if len(bestMSIs) == 0 {
+		var sample []string
+		for _, id := range sorted {
+			for _, pk := range p.packages[id] {
+				for _, pl := range pk.Payloads {
+					if strings.HasSuffix(strings.ToLower(pl.FileName), ".msi") && len(sample) < 8 {
+						sample = append(sample, baseName(pl.FileName))
+					}
+				}
+			}
+		}
+		return vsPackage{}, nil, fmt.Errorf("Microsoft's package list has no complete set of installers for Windows SDK %s (looked at %s; installers seen: %s)",
+			p.SDKVersion, strings.Join(seen, ", "), strings.Join(sample, ", "))
+	}
+	return best, bestMSIs, nil
 }
 
 // Install downloads, checks and unpacks the toolchain into in.Dir.
@@ -429,23 +526,15 @@ func (in *Installer) Install(ctx context.Context, p *Plan) (Toolchain, error) {
 		}
 	}
 	// The SDK: .msi installers and the .cab files they name.
-	sdk, err := p.sdkPackage()
+	sdk, msis, err := p.sdkPackage()
 	if err != nil {
 		return t, err
 	}
 	byName := map[string]payload{}
 	for _, pl := range sdk.Payloads {
-		byName[strings.ToLower(pl.FileName)] = pl
+		byName[strings.ToLower(baseName(pl.FileName))] = pl
 	}
-	var msis []payload
-	for _, name := range sdkInstallers {
-		if pl, ok := byName[strings.ToLower(`Installers\`+name)]; ok {
-			msis = append(msis, pl)
-		}
-	}
-	if len(msis) == 0 {
-		return t, fmt.Errorf("Windows SDK %s has none of the expected installers", p.SDKVersion)
-	}
+	in.log("Windows SDK %s: %d installers from %s.", p.SDKVersion, len(msis), sdk.ID)
 
 	total := 0
 	for i, pl := range vsix {
@@ -486,7 +575,7 @@ func (in *Installer) Install(ctx context.Context, p *Plan) (Toolchain, error) {
 	}
 	sort.Strings(names)
 	for i, c := range names {
-		pl, ok := byName[strings.ToLower(`Installers\`+c)]
+		pl, ok := byName[strings.ToLower(c)]
 		if !ok {
 			return t, fmt.Errorf("Windows SDK %s is missing %s", p.SDKVersion, c)
 		}
@@ -512,6 +601,9 @@ func (in *Installer) Install(ctx context.Context, p *Plan) (Toolchain, error) {
 	}
 	t.Installed = time.Now().UTC()
 	t.License = p.License
+	if missing := t.missingFiles(); len(missing) > 0 {
+		return t, fmt.Errorf("the compiler download is incomplete: %s is missing", strings.Join(missing, ", "))
+	}
 	data, _ := json.MarshalIndent(t, "", "  ")
 	if err := os.WriteFile(filepath.Join(in.Dir, ToolchainFile), data, 0o644); err != nil {
 		return t, err

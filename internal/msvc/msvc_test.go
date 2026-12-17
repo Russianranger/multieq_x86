@@ -45,10 +45,12 @@ func fakeMicrosoft(t *testing.T, corrupt string) *httptest.Server {
 		"[Content_Types].xml": "not unpacked",
 	})
 	files["res.vsix"] = vsixBytes(t, map[string]string{"Contents/VC/Tools/MSVC/14.44.35207/bin/Hostx86/x86/1033/clui.dll": "res"})
-	files["headers.vsix"] = vsixBytes(t, map[string]string{"Contents/VC/Tools/MSVC/14.44.35207/include/vector": "hdr"})
+	files["headers.vsix"] = vsixBytes(t, map[string]string{"Contents/VC/Tools/MSVC/14.44.35207/include/vcruntime.h": "hdr"})
 	files["crt.vsix"] = vsixBytes(t, map[string]string{"Contents/VC/Tools/MSVC/14.44.35207/lib/x86/libcmt.lib": "lib"})
 	files["Windows SDK Desktop Libs x86-x86_en-us.msi"] = []byte("MSI\x00junk" + cabA + "\x00more 0123456789abcdef0123456789abcdeX.cab")
 	files["Universal CRT Headers Libraries and Sources-x86_en-us.msi"] = []byte("MSI\x00" + cabA)
+	files["Windows SDK Desktop Headers x86-x86_en-us.msi"] = []byte("MSI\x00" + cabA)
+	files["Windows SDK Desktop Headers x86-arm64_en-us.msi"] = []byte("MSI for ARM PCs")
 	files[cabA] = []byte("cab data")
 	var srv *httptest.Server
 	pl := func(name string) map[string]any {
@@ -67,11 +69,14 @@ func fakeMicrosoft(t *testing.T, corrupt string) *httptest.Server {
 				{"id": "Microsoft.VisualStudio.Manifests.VisualStudio", "payloads": []map[string]any{{"url": srv.URL + "/vsman"}}},
 			}})
 		case r.URL.Path == "/vsman":
-			sdkPl := []map[string]any{}
-			for _, n := range []string{"Windows SDK Desktop Libs x86-x86_en-us.msi", "Universal CRT Headers Libraries and Sources-x86_en-us.msi", cabA} {
-				p := pl(n)
-				p["fileName"] = `Installers\` + n
-				sdkPl = append(sdkPl, p)
+			sdkPl := func(names ...string) []map[string]any {
+				out := []map[string]any{}
+				for _, n := range names {
+					p := pl(n)
+					p["fileName"] = `Installers\` + n
+					out = append(out, p)
+				}
+				return out
 			}
 			json.NewEncoder(w).Encode(map[string]any{"packages": []map[string]any{
 				{"id": "Microsoft.VisualStudio.Component.VC.14.29.16.11.x86.x64"},
@@ -79,7 +84,10 @@ func fakeMicrosoft(t *testing.T, corrupt string) *httptest.Server {
 				{"id": "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"},
 				{"id": "Microsoft.VisualStudio.Component.Windows11SDK.22621"},
 				{"id": "Microsoft.VisualStudio.Component.Windows11SDK.26100", "dependencies": map[string]any{"Win11SDK_10.0.26100": "10.0.26100.1"}},
-				{"id": "Win11SDK_10.0.26100", "payloads": sdkPl},
+				// The variant for ARM PCs comes first and has only ARM installers.
+				{"id": "Win11SDK_10.0.26100", "chip": "arm64", "payloads": sdkPl("Windows SDK Desktop Headers x86-arm64_en-us.msi", cabA)},
+				{"id": "Win11SDK_10.0.26100", "chip": "x64", "payloads": sdkPl("Windows SDK Desktop Libs x86-x86_en-us.msi",
+					"Universal CRT Headers Libraries and Sources-x86_en-us.msi", "Windows SDK Desktop Headers x86-x86_en-us.msi", cabA)},
 				{"id": "Microsoft.VC.14.44.17.14.Tools.HostX86.TargetX86.base", "payloads": []any{pl("tools.vsix")}},
 				{"id": "Microsoft.VC.14.44.17.14.Tools.HostX86.TargetX86.Res.base", "language": "de-DE", "payloads": []any{}},
 				{"id": "Microsoft.VC.14.44.17.14.Tools.HostX86.TargetX86.Res.base", "language": "en-US", "payloads": []any{pl("res.vsix")}},
@@ -113,8 +121,11 @@ func TestInstallPicksTheNewestCompilerAndUnpacksIt(t *testing.T) {
 				return fmt.Errorf("cab missing next to %s", msi)
 			}
 			extracted = append(extracted, filepath.Base(msi))
-			for _, d := range []string{"Include/10.0.26100.0/um", "Lib/10.0.26100.0/um/x86"} {
-				os.MkdirAll(filepath.Join(target, "Windows Kits", "10", filepath.FromSlash(d)), 0o755)
+			for _, f := range []string{"Include/10.0.26100.0/um/windows.h", "Include/10.0.26100.0/shared/minwindef.h", "Include/10.0.26100.0/ucrt/stdio.h",
+				"Lib/10.0.26100.0/um/x86/kernel32.lib", "Lib/10.0.26100.0/ucrt/x86/libucrt.lib"} {
+				p := filepath.Join(target, "Windows Kits", "10", filepath.FromSlash(f))
+				os.MkdirAll(filepath.Dir(p), 0o755)
+				os.WriteFile(p, []byte("x"), 0o644)
 			}
 			return os.WriteFile(filepath.Join(target, filepath.Base(msi)), []byte("copy"), 0o644)
 		}}
@@ -133,7 +144,7 @@ func TestInstallPicksTheNewestCompilerAndUnpacksIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tc.MSVC != "14.44.35207" || tc.SDK != "10.0.26100.0" || len(extracted) != 2 {
+	if tc.MSVC != "14.44.35207" || tc.SDK != "10.0.26100.0" || len(extracted) != 3 || strings.Contains(strings.Join(extracted, ","), "arm64") {
 		t.Fatalf("toolchain %+v, extracted %v", tc, extracted)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "VC", "Tools", "MSVC", "14.44.35207", "bin", "Hostx86", "x86", "c1++.dll")); string(b) != "unescaped name" {
@@ -179,5 +190,23 @@ func TestCabNames(t *testing.T) {
 	}
 	if !versionLess("10.0.22621.0", "10.0.26100.0") || versionLess("14.44.35207", "14.9.1") {
 		t.Fatal("version order")
+	}
+}
+
+func TestIncompleteSDKIsReported(t *testing.T) {
+	p := &Plan{SDKVersion: "26100", packages: map[string][]vsPackage{
+		"microsoft.visualstudio.component.windows11sdk.26100": {{Dependencies: map[string]json.RawMessage{"Win11SDK_10.0.26100": nil}}},
+		"win11sdk_10.0.26100": {{ID: "Win11SDK_10.0.26100", Payloads: []payload{{FileName: `Installers\Windows SDK Desktop Headers x86-x86_en-us.msi`}}}},
+	}}
+	_, _, err := p.sdkPackage()
+	if err == nil || !strings.Contains(err.Error(), "Win11SDK_10.0.26100: 1 installers") || !strings.Contains(err.Error(), "Desktop Headers x86-x86_en-us.msi") {
+		t.Fatalf("error: %v", err)
+	}
+}
+
+func TestIncompleteDownloadIsCaught(t *testing.T) {
+	tc := Toolchain{Dir: t.TempDir(), MSVC: "14.44.35207", SDK: "10.0.26100.0"}
+	if m := tc.missingFiles(); len(m) != 9 || !strings.Contains(strings.Join(m, " "), "kernel32.lib") {
+		t.Fatalf("missing: %v", m)
 	}
 }
