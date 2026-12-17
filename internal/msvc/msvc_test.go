@@ -47,6 +47,7 @@ func fakeMicrosoft(t *testing.T, corrupt string) *httptest.Server {
 	files["res.vsix"] = vsixBytes(t, map[string]string{"Contents/VC/Tools/MSVC/14.44.35207/bin/Hostx86/x86/1033/clui.dll": "res"})
 	files["headers.vsix"] = vsixBytes(t, map[string]string{"Contents/VC/Tools/MSVC/14.44.35207/include/vcruntime.h": "hdr"})
 	files["crt.vsix"] = vsixBytes(t, map[string]string{"Contents/VC/Tools/MSVC/14.44.35207/lib/x86/libcmt.lib": "lib"})
+	files["store.vsix"] = vsixBytes(t, map[string]string{"Contents/VC/Tools/MSVC/14.44.35207/lib/x86/oldnames.lib": "lib"})
 	files["Windows SDK Desktop Libs x86-x86_en-us.msi"] = []byte("MSI\x00junk" + cabA + "\x00more 0123456789abcdef0123456789abcdeX.cab")
 	files["Universal CRT Headers Libraries and Sources-x86_en-us.msi"] = []byte("MSI\x00" + cabA)
 	files["Windows SDK Desktop Headers x86-x86_en-us.msi"] = []byte("MSI\x00" + cabA)
@@ -93,6 +94,7 @@ func fakeMicrosoft(t *testing.T, corrupt string) *httptest.Server {
 				{"id": "Microsoft.VC.14.44.17.14.Tools.HostX86.TargetX86.Res.base", "language": "en-US", "payloads": []any{pl("res.vsix")}},
 				{"id": "Microsoft.VC.14.44.17.14.CRT.Headers.base", "payloads": []any{pl("headers.vsix")}},
 				{"id": "Microsoft.VC.14.44.17.14.CRT.x86.Desktop.base", "payloads": []any{pl("crt.vsix")}},
+				{"id": "Microsoft.VC.14.44.17.14.CRT.x86.Store.base", "payloads": []any{pl("store.vsix")}},
 			}})
 		case strings.HasPrefix(r.URL.Path, "/f/"):
 			name := strings.TrimPrefix(r.URL.Path, "/f/")
@@ -206,7 +208,7 @@ func TestIncompleteSDKIsReported(t *testing.T) {
 
 func TestIncompleteDownloadIsCaught(t *testing.T) {
 	tc := Toolchain{Dir: t.TempDir(), MSVC: "14.44.35207", SDK: "10.0.26100.0"}
-	if m := tc.missingFiles(); len(m) != 9 || !strings.Contains(strings.Join(m, " "), "kernel32.lib") {
+	if m := tc.missingFiles(); len(m) != 10 || !strings.Contains(strings.Join(m, " "), "kernel32.lib") {
 		t.Fatalf("missing: %v", m)
 	}
 }

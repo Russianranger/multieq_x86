@@ -114,6 +114,7 @@ func (t Toolchain) missingFiles() []string {
 		t.CL(), t.Link(),
 		filepath.Join(t.msvcDir(), "include", "vcruntime.h"),
 		filepath.Join(t.msvcDir(), "lib", "x86", "libcmt.lib"),
+		filepath.Join(t.msvcDir(), "lib", "x86", "oldnames.lib"),
 		filepath.Join(kit, "Include", t.SDK, "um", "windows.h"),
 		filepath.Join(kit, "Include", t.SDK, "shared", "minwindef.h"),
 		filepath.Join(kit, "Include", t.SDK, "ucrt", "stdio.h"),
@@ -126,6 +127,27 @@ func (t Toolchain) missingFiles() []string {
 		}
 	}
 	return missing
+}
+
+// foundElsewhere says where files of the missing names are, if anywhere in
+// the toolchain, for the error message.
+func (t Toolchain) foundElsewhere(missing []string) string {
+	want := map[string]bool{}
+	for _, m := range missing {
+		want[strings.ToLower(filepath.Base(m))] = true
+	}
+	var found []string
+	filepath.WalkDir(t.Dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && want[strings.ToLower(d.Name())] && len(found) < 6 {
+			rel, _ := filepath.Rel(t.Dir, p)
+			found = append(found, rel)
+		}
+		return nil
+	})
+	if len(found) == 0 {
+		return ""
+	}
+	return " (found " + strings.Join(found, ", ") + ")"
 }
 
 // Load returns the toolchain unpacked in dir.
@@ -361,10 +383,13 @@ func (p *Plan) msvcPackages() []string {
 	}
 }
 
-// optionalPackages are fetched when Microsoft lists them: the C++ runtime
-// DLLs, for PCs where the compiler would otherwise not find them.
+// optionalPackages are fetched when Microsoft lists them: the Store CRT
+// package (portable setups take it too; the desktop package alone lacks
+// oldnames.lib) and the C++ runtime DLLs, for PCs where the compiler would
+// otherwise not find them.
 func (p *Plan) optionalPackages() []string {
-	return []string{"microsoft.vc." + p.MSVCVersion + ".crt.redist.x86.base"}
+	v := p.MSVCVersion
+	return []string{"microsoft.vc." + v + ".crt.x86.store.base", "microsoft.vc." + v + ".crt.redist.x86.base"}
 }
 
 // sdkInstallers are the Windows SDK parts for desktop programs (headers for
@@ -602,7 +627,7 @@ func (in *Installer) Install(ctx context.Context, p *Plan) (Toolchain, error) {
 	t.Installed = time.Now().UTC()
 	t.License = p.License
 	if missing := t.missingFiles(); len(missing) > 0 {
-		return t, fmt.Errorf("the compiler download is incomplete: %s is missing", strings.Join(missing, ", "))
+		return t, fmt.Errorf("the compiler download is incomplete: %s is missing%s", strings.Join(missing, ", "), t.foundElsewhere(missing))
 	}
 	data, _ := json.MarshalIndent(t, "", "  ")
 	if err := os.WriteFile(filepath.Join(in.Dir, ToolchainFile), data, 0o644); err != nil {
@@ -657,6 +682,9 @@ func (in *Installer) fetch(ctx context.Context, pl payload) (string, error) {
 			}
 			h.Write(buf[:n])
 			done += int64(n)
+			if done > size {
+				size = done
+			}
 			if in.Progress != nil {
 				in.Progress(done, size)
 			}
