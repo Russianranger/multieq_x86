@@ -223,6 +223,10 @@ pre{font:12px/1.6 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-
 /* Gameplay rules */
 .rules-toolbar{display:grid;grid-template-columns:minmax(150px,220px) minmax(200px,1fr);gap:4px 16px;align-items:end}
 .rules-toolbar .check{grid-column:1/-1}
+.rules-toolbar.single{grid-template-columns:minmax(200px,1fr)}
+.more{margin-top:14px}
+.more>summary{cursor:pointer;color:var(--gold);min-height:32px}
+.more[open]>summary{margin-bottom:6px}
 .rules-toolbar label{margin-top:0}
 .rule-category{border:1px solid var(--line);border-radius:8px;margin:10px 0;overflow:hidden;background:#101d1aee}
 .rule-category>summary{padding:14px 16px;cursor:pointer;color:var(--gold);min-height:48px;display:flex;justify-content:space-between;gap:10px}

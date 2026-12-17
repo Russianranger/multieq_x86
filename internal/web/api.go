@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/launch"
+	"github.com/Russianranger/multieq_x86/internal/msvc"
 )
 
 func (s *Server) routes(mux *http.ServeMux) {
@@ -120,6 +122,28 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return msg, s.L.NektulosFix(ctx, req.Apply)
 	})
+
+	task("/api/addon/fetch", "Get the add-on source", none(s.L.FetchAddonSource, "The client add-on source is ready; choose your switches and build."))
+	task("/api/addon/build", "Build the client add-on", func(ctx context.Context, body []byte) (string, error) {
+		var req struct {
+			AcceptLicense bool `json:"acceptLicense"`
+		}
+		if len(body) > 0 {
+			if err := json.Unmarshal(body, &req); err != nil {
+				return "", err
+			}
+		}
+		b, err := s.L.BuildAddon(ctx, req.AcceptLicense)
+		if err != nil {
+			return "", err
+		}
+		msg := fmt.Sprintf("Built dinput8.dll with %s changed", plural(len(b.Changed), "switch", "switches"))
+		if s.L.AddonView().Installed {
+			return msg + " and put it in the game folder.", nil
+		}
+		return msg + ". It goes into the game folder at the next Play.", nil
+	})
+	task("/api/addon/server", "Use the server's add-on", none(s.L.UseServerAddon, "The game folder has the server's client add-on again."))
 
 	// Quick calls answer directly.
 	mux.HandleFunc("POST /api/client/stop", func(w http.ResponseWriter, r *http.Request) {
@@ -254,6 +278,46 @@ func (s *Server) routes(mux *http.ServeMux) {
 		s.markDirty()
 		reply(w, map[string]bool{"ok": true}, err)
 	})
+	mux.HandleFunc("GET /api/addon", func(w http.ResponseWriter, r *http.Request) {
+		v := s.L.AddonView()
+		if v.Options == nil {
+			v.Options = []launch.AddonOption{}
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("GET /api/addon/license", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		lic, err := s.L.AddonLicense(ctx)
+		if err == nil {
+			if u, perr := url.Parse(lic); perr != nil || u.Scheme != "https" || u.Host == "" {
+				err = errors.New("Microsoft's channel file gave an unexpected license address")
+			}
+		}
+		reply(w, map[string]string{"url": lic, "size": msvc.SizeHint}, err)
+	})
+	mux.HandleFunc("POST /api/addon/options", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Values map[string]bool `json:"values"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		err := s.L.SetAddonOptions(req.Values)
+		s.markDirty()
+		reply(w, map[string]bool{"ok": true}, err)
+	})
+	mux.HandleFunc("POST /api/addon/source", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Dir string `json:"dir"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		err := s.L.SetAddonSource(req.Dir)
+		s.markDirty()
+		reply(w, map[string]bool{"ok": true}, err)
+	})
 	mux.HandleFunc("GET /api/fs", s.browse)
 	mux.HandleFunc("POST /api/open", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -321,4 +385,11 @@ func nonNil[T any](v []T) []T {
 		return []T{}
 	}
 	return v
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }

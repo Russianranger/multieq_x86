@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"github.com/Russianranger/multieq_x86/internal/addon/addontest"
 	"io"
 	"net"
 	"os"
@@ -82,6 +83,46 @@ func main() {
 				fmt.Printf("Export |   Error    | Unable to open export/%s to write, skipping.\n", f)
 			}
 		}
+	case "cl":
+		// The compiler: prints each source as it starts on it and writes its .obj.
+		objDir, sources := "", []string{}
+		for _, a := range rspArgs(args) {
+			switch {
+			case strings.HasPrefix(a, "/Fo"):
+				objDir = strings.TrimPrefix(a, "/Fo")
+			case !strings.HasPrefix(a, "/"):
+				sources = append(sources, a)
+			}
+		}
+		if os.Getenv("INCLUDE") == "" || objDir == "" || len(sources) == 0 {
+			fail("cl started without INCLUDE, /Fo or sources")
+		}
+		opts, err := os.ReadFile("_options.h")
+		must(err)
+		for _, src := range sources {
+			if _, err := os.Stat(src); err != nil {
+				fail("missing source " + src)
+			}
+			fmt.Println(filepath.Base(src))
+			obj := filepath.Join(objDir, strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))+".obj")
+			must(os.WriteFile(obj, opts, 0o644))
+		}
+	case "link":
+		out := ""
+		for _, a := range rspArgs(args) {
+			switch {
+			case strings.HasPrefix(a, "/OUT:"):
+				out = strings.TrimPrefix(a, "/OUT:")
+			case strings.HasSuffix(a, ".obj"):
+				if _, err := os.Stat(a); err != nil {
+					fail("missing object " + a)
+				}
+			}
+		}
+		if out == "" {
+			fail("link started without /OUT")
+		}
+		must(os.WriteFile(out, addontest.DLL("DirectInput8Create", "GetdfDIJoystick"), 0o644))
 	case "ucs", "queryserv", "eqlaunch":
 		time.Sleep(time.Hour)
 	case "eqgame":
@@ -197,6 +238,22 @@ func console(port string) {
 			}
 		}(c)
 	}
+}
+
+// rspArgs reads a response file argument (@file) the way cl.exe does.
+func rspArgs(args []string) []string {
+	if len(args) != 1 || !strings.HasPrefix(args[0], "@") {
+		return args
+	}
+	data, err := os.ReadFile(strings.TrimPrefix(args[0], "@"))
+	must(err)
+	var out []string
+	for _, line := range strings.Split(string(data), "\r\n") {
+		if line = strings.Trim(line, "\""); line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 func checkConfig(name string) {

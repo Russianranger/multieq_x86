@@ -28,6 +28,9 @@ const (
 	CompMariaDB  = "mariadb"  // MariaDB for Windows x64 (the world dump needs MariaDB, not MySQL)
 	CompDatabase = "database" // release-peq.zip world snapshot, imported on first install only
 	CompSymbols  = "symbols"  // optional .pdb files for crash reports
+	// CompAddonSource is the client add-on's source (Release-NMS-Client), for
+	// building dinput8.dll on the PC with the player's own switches. Optional.
+	CompAddonSource = "addon-source"
 )
 
 // RequiredComponents must be present in every manifest.

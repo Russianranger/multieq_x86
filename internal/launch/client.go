@@ -132,8 +132,12 @@ func permissionHint(err error, dir string) error {
 
 // prepareClientProgram patches eqgame.exe and copies the add-on files. It runs
 // before the server starts so a wrong game folder is reported quickly.
-func (l *Launcher) prepareClientProgram() error {
-	return permissionHint(l.prepareClientProgramIn(l.Settings.ClientDir), l.Settings.ClientDir)
+func (l *Launcher) prepareClientProgram(ctx context.Context) error {
+	if err := permissionHint(l.prepareClientProgramIn(l.Settings.ClientDir), l.Settings.ClientDir); err != nil {
+		return err
+	}
+	l.applyAddon(ctx)
+	return nil
 }
 
 func (l *Launcher) prepareClientProgramIn(dir string) error {
@@ -284,12 +288,12 @@ func (l *Launcher) PrepareClient(ctx context.Context) error {
 		if err := l.ensureClientDir(); err != nil {
 			return err
 		}
-		if !l.complete(l.manifestOrEmpty()) {
+		if l.manifest == nil || !l.complete(l.manifest) {
 			if err := l.preparePack(ctx); err != nil {
 				return err
 			}
 		}
-		if err := l.prepareClientProgram(); err != nil {
+		if err := l.prepareClientProgram(ctx); err != nil {
 			return err
 		}
 		if l.ServersRunning() {
@@ -298,13 +302,6 @@ func (l *Launcher) PrepareClient(ctx context.Context) error {
 		l.status("The game folder is prepared; the spell files are added when the server starts")
 		return nil
 	})
-}
-
-func (l *Launcher) manifestOrEmpty() *pack.Manifest {
-	if l.manifest != nil {
-		return l.manifest
-	}
-	return &pack.Manifest{}
 }
 
 // StartClient opens another EverQuest window. The server must be running.
@@ -316,7 +313,7 @@ func (l *Launcher) StartClient(ctx context.Context) error {
 		if err := l.ensureClientDir(); err != nil {
 			return err
 		}
-		if err := l.prepareClientProgram(); err != nil {
+		if err := l.prepareClientProgram(ctx); err != nil {
 			return err
 		}
 		if err := l.prepareClientData(ctx, false); err != nil {

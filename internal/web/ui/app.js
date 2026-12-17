@@ -102,9 +102,11 @@ function notice(text, error = false) {
 }
 const fail = e => notice(e.message || String(e), true);
 
-function confirmDialog(title, text, ok = 'Continue', danger = false) {
+function confirmDialog(title, text, ok = 'Continue', danger = false, link = null) {
   const d = $('confirm');
   set('confirm-title', title); set('confirm-text', text); set('confirm-ok', ok);
+  if (link) { $('confirm-link').href = link.href; $('confirm-link').textContent = link.text; }
+  show('confirm-more', !!link);
   $('confirm-ok').className = danger ? 'danger' : '';
   d.returnValue = '';
   d.showModal();
@@ -180,7 +182,7 @@ $('browser-go').addEventListener('click', () => browse($('browser-path').value.t
 $('browser-path').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); browse($('browser-path').value.trim()); } });
 
 // ---- navigation -------------------------------------------------------------
-const areas = {play: ['play'], manage: ['setup', 'server', 'updates', 'files'], customize: ['gameplay', 'players', 'database'], settings: ['client', 'fixes', 'logs', 'theme']};
+const areas = {play: ['play'], manage: ['setup', 'server', 'updates', 'files'], customize: ['gameplay', 'players', 'database', 'addon'], settings: ['client', 'fixes', 'logs', 'theme']};
 const headlines = {
   play: ['Your next adventure.', 'Check your world, finish setup and return to the game.'],
   setup: ['Set up your world', 'Every step Play does, one at a time.'],
@@ -190,6 +192,7 @@ const headlines = {
   gameplay: ['Gameplay rules', 'Tune experience, level caps, bots and more.'],
   players: ['Players', 'Accounts, characters and game masters.'],
   database: ['Database', 'The portable MariaDB that holds the world.'],
+  addon: ['Client add-on', 'Build dinput8.dll on this PC with your own switches.'],
   client: ['Game client', 'Your EverQuest Rain of Fear 2 folder.'],
   fixes: ['Repairs', 'Put things right after a crash or a bad update.'],
   logs: ['Logs', 'What the launcher and the server did.'],
@@ -248,6 +251,7 @@ function applyState(st) {
   renderDatabase(s);
   renderClient(s);
   renderFixes(s);
+  renderAddon();
   set('free', s.freeBytes ? bytes(s.freeBytes) : '—');
   set('footer-version', 'MultiEQ ' + st.info.version + (st.info.portable ? ' · portable' : ''));
   set('footer-path', st.info.world);
@@ -811,6 +815,158 @@ async function showRows() {
 $('page-prev').addEventListener('click', () => { pager.offset = Math.max(0, pager.offset - 100); showRows(); });
 $('page-next').addEventListener('click', () => { pager.offset += 100; showRows(); });
 
+// ---- Customize → Client add-on ---------------------------------------------------------
+const addon = {view: null, edits: new Map(), loading: false};
+const switches = n => n === 1 ? '1 switch' : n + ' switches';
+async function loadAddon() {
+  if (addon.loading) return;
+  addon.loading = true;
+  try {
+    addon.view = await get('/api/addon');
+    for (const [name, v] of addon.edits) {
+      const o = addon.view.options.find(x => x.name === name);
+      if (!o || o.value === v) addon.edits.delete(name);
+    }
+    renderAddon();
+    drawAddonOptions();
+  } catch (e) { fail(e); }
+  addon.loading = false;
+}
+function addonCurrent(o) { return addon.edits.has(o.name) ? addon.edits.get(o.name) : o.value; }
+function renderAddon() {
+  const v = addon.view;
+  if (!v || !S) return;
+  const b = v.build;
+  const hasDir = !!S.snapshot.client.dir;
+  const tag = $('addon-tag');
+  if (v.installed) { tag.textContent = 'Your build'; tag.className = 'tag done'; }
+  else if (v.use && b) { tag.textContent = 'Built'; tag.className = 'tag warn'; }
+  else { tag.textContent = "Server's"; tag.className = 'tag'; }
+  facts('addon-facts', [
+    ['In the game folder', !hasDir ? 'Choose a game folder first' : v.installed ? 'Your build' : v.use && b ? 'Your build, at the next Play' : "The server's add-on"],
+    ['Last build', b ? when(b.builtAt) + ', ' + switches((b.changed || []).length) + ' changed' : 'None on this PC yet'],
+    ['Built from', b ? b.source : ''],
+    ['Compiler', v.compiler || 'Downloaded from Microsoft at the first build (' + v.compilerSize + ', once)'],
+  ]);
+  const st = $('addon-source-tag');
+  st.textContent = v.sourceKind === 'folder' ? 'Your folder' : v.sourceKind === 'pack' ? (v.needsDownload ? 'Not downloaded' : 'Ready') : 'Not available';
+  st.className = 'tag' + (v.sourceKind === 'none' || v.problem ? ' warn' : v.needsDownload ? '' : ' done');
+  set('addon-source-text', v.sourceKind === 'folder' ? 'Built from your folder ' + v.sourceDir + '.'
+    : v.sourceKind === 'pack' ? 'Built from the ' + v.source + (v.needsDownload ? '. Download it (a few MB) to see the switches.' : '.')
+    : sentence(v.problem || 'Install the server first.'));
+  show('addon-fetch', v.sourceKind === 'pack' && v.needsDownload);
+  show('addon-pack-source', v.sourceKind === 'folder');
+  const problem = v.sourceKind === 'folder' ? v.problem : '';
+  set('addon-problem', problem ? sentence(problem) : ''); show('addon-problem', !!problem);
+  show('addon-server', v.use);
+  $('addon-build').disabled = busy || v.sourceKind === 'none' || !!problem;
+  $('addon-pending-build').disabled = $('addon-build').disabled;
+  $('addon-fetch').disabled = busy;
+  $('addon-server').disabled = busy;
+  const differs = !!b && v.options.some(o => b.options && o.name in b.options && b.options[o.name] !== o.value);
+  show('addon-pending', !!b && v.use && (differs || v.stale));
+  set('addon-pending-text', v.stale ? 'Your build came from an older server; it is rebuilt at the next Play, or now.' : 'Your saved switches differ from your last build.');
+  const f = $('addon-folder');
+  if (document.activeElement !== f && f.dataset.shown !== v.sourceDir) { f.value = v.sourceDir || ''; f.dataset.shown = v.sourceDir || ''; }
+  set('addon-count', v.options.length ? switches(v.options.length).toUpperCase() : '');
+  set('addon-status', v.unknown && v.unknown.length ? 'This source no longer has ' + v.unknown.join(', ') + '; those saved switches are ignored.' : 'The switches come from the add-on\'s _options.h. Saved switches are used at the next build and kept across server updates.');
+  updateAddonButtons();
+}
+function drawAddonOptions() {
+  const v = addon.view;
+  const box = clear($('addon-list'));
+  if (!v || !v.options.length) return;
+  const q = $('addon-search').value.trim().toLowerCase();
+  const onlyChanged = $('addon-changed').checked;
+  const cats = new Map();
+  for (const o of v.options) {
+    if (q && !o.name.toLowerCase().includes(q) && !(o.description || '').toLowerCase().includes(q)) continue;
+    if (onlyChanged && addonCurrent(o) === o.default) continue;
+    const c = o.category || 'General';
+    if (!cats.has(c)) cats.set(c, []);
+    cats.get(c).push(o);
+  }
+  for (const [cat, list] of cats) {
+    const det = el('details', {class: 'rule-category', open: true}, el('summary', {}, cat, el('span', {text: switches(list.length)})));
+    for (const o of list) {
+      const id = 'addon-opt-' + o.name.replace(/[^A-Za-z0-9]/g, '-');
+      const sel = el('select', {id}, el('option', {value: 'true', text: 'On'}), el('option', {value: 'false', text: 'Off'}));
+      sel.value = String(addonCurrent(o));
+      const meta = 'Default ' + (o.default ? 'on' : 'off') + (o.value !== o.default ? ' · saved as ' + (o.value ? 'on' : 'off') : '');
+      const row = el('div', {class: 'rule-entry' + (addon.edits.has(o.name) ? ' changed' : '')},
+        el('label', {for: id}, o.name, o.description ? el('small', {text: o.description}) : null), sel, el('p', {class: 'meta', text: meta}));
+      sel.addEventListener('change', () => {
+        const val = sel.value === 'true';
+        if (val === o.value) addon.edits.delete(o.name); else addon.edits.set(o.name, val);
+        row.classList.toggle('changed', addon.edits.has(o.name));
+        updateAddonButtons();
+      });
+      det.append(row);
+    }
+    box.append(det);
+  }
+  if (!cats.size) box.append(el('p', {class: 'hint', text: 'No switches match.'}));
+}
+function updateAddonButtons() {
+  const n = addon.edits.size, v = addon.view;
+  $('addon-save').disabled = !n;
+  $('addon-save').textContent = n ? 'Save ' + switches(n) : 'Save switches';
+  $('addon-discard').disabled = !n;
+  $('addon-reset').disabled = !v || !v.options.some(o => addonCurrent(o) !== o.default);
+  set('addon-build', n ? 'Save and build' : 'Build and install');
+}
+async function saveAddonSwitches() {
+  const values = {};
+  for (const o of addon.view.options) values[o.name] = addonCurrent(o);
+  await post('/api/addon/options', {values});
+  addon.edits.clear();
+  await loadAddon();
+}
+async function buildAddon() {
+  if (!addon.view) return;
+  try { if (addon.edits.size) await saveAddonSwitches(); } catch (e) { fail(e); return; }
+  let accept = false;
+  if (!addon.view.compiler && !addon.view.licenseAccepted) {
+    let lic;
+    try { lic = await get('/api/addon/license'); } catch (e) { fail(e); return; }
+    const ok = await confirmDialog('Download Microsoft\'s C++ compiler?',
+      'The add-on is built with Microsoft\'s C++ compiler and Windows SDK. MultiEQ downloads them from Microsoft once (' + lic.size + ') into the world folder: nothing is installed into Windows and no administrator rights are needed. By continuing you accept Microsoft\'s license terms for the Visual Studio Build Tools.',
+      'Accept and build', false, {href: lic.url, text: 'Read Microsoft\'s license terms'});
+    if (!ok) return;
+    accept = true;
+  }
+  task('/api/addon/build', {acceptLicense: accept});
+}
+async function useAddonFolder(dir) {
+  try {
+    await post('/api/addon/source', {dir});
+    addon.edits.clear();
+    await loadAddon();
+    notice(dir ? 'The add-on is now built from ' + dir + '.' : 'The add-on is built from the server\'s source again.');
+  } catch (e) { fail(e); }
+}
+$('addon-build').addEventListener('click', buildAddon);
+$('addon-pending-build').addEventListener('click', buildAddon);
+$('addon-save').addEventListener('click', async () => {
+  try { await saveAddonSwitches(); notice('Saved. Your switches are used at the next build.'); } catch (e) { fail(e); }
+});
+$('addon-discard').addEventListener('click', () => { addon.edits.clear(); drawAddonOptions(); updateAddonButtons(); });
+$('addon-reset').addEventListener('click', () => {
+  for (const o of addon.view.options) { if (o.default === o.value) addon.edits.delete(o.name); else addon.edits.set(o.name, o.default); }
+  drawAddonOptions(); updateAddonButtons();
+});
+let addonSearchTimer = 0;
+$('addon-search').addEventListener('input', () => { clearTimeout(addonSearchTimer); addonSearchTimer = setTimeout(drawAddonOptions, 150); });
+$('addon-changed').addEventListener('change', drawAddonOptions);
+$('addon-fetch').addEventListener('click', () => task('/api/addon/fetch'));
+$('addon-server').addEventListener('click', () => task('/api/addon/server', {}, ['Use the server\'s add-on?', 'The add-on GitHub built for the server goes back into the game folder. Your switches and your last build are kept, so you can build again at any time.', 'Use the server\'s']));
+$('addon-browse').addEventListener('click', async () => {
+  const dir = await openBrowser('folder', 'Choose the add-on source folder', $('addon-folder').value.trim());
+  if (dir) { $('addon-folder').value = dir; useAddonFolder(dir); }
+});
+$('addon-folder-use').addEventListener('click', () => useAddonFolder($('addon-folder').value.trim()));
+$('addon-pack-source').addEventListener('click', () => useAddonFolder(''));
+
 // ---- Settings → Client ----------------------------------------------------------------------
 function renderClient(s) {
   const c = s.client;
@@ -941,6 +1097,7 @@ function onTab(tab) {
   if (tab === 'gameplay' && !rules.view && S && S.snapshot.database.imported) loadRules();
   if (tab === 'players' && S && S.snapshot.database.imported && !$('account-list').children.length) loadPlayers();
   if (tab === 'logs') { loadLogFiles(); flushLog(); }
+  if (tab === 'addon') loadAddon();
 }
 
 // ---- welcome (first visit) -------------------------------------------------------------------------------------------
@@ -983,6 +1140,7 @@ function connect() {
     lastResult = r.seq;
     notice(r.message || (r.ok ? r.title + ': done.' : r.title + ' failed.'), !r.ok);
     if (/back ?up|restore|import|update/i.test(r.title) && body.dataset.scene === 'files') loadBackups();
+    if (body.dataset.scene === 'addon') loadAddon();
   });
   es.onerror = () => {
     if (es.readyState === EventSource.CLOSED) { show('offline', true); setTimeout(connect, 3000); }

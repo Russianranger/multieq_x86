@@ -44,7 +44,7 @@ func componentFor(name string) (string, bool) {
 	if strings.HasPrefix(lower, "release-peq") {
 		return pack.CompDatabase, true
 	}
-	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompSymbols} {
+	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompSymbols, pack.CompAddonSource} {
 		if strings.HasPrefix(lower, id+"-") {
 			return id, true
 		}
@@ -101,11 +101,11 @@ func buildManifest(dir, version, channel, name string, src pack.Source, versions
 			v = version
 		}
 		m.Components = append(m.Components, pack.Component{
-			ID: id, File: e.Name(), Version: v, SHA256: sum, Size: size, Optional: id == pack.CompSymbols,
+			ID: id, File: e.Name(), Version: v, SHA256: sum, Size: size, Optional: id == pack.CompSymbols || id == pack.CompAddonSource,
 		})
 	}
 	order := map[string]int{}
-	for i, id := range append(append([]string{}, pack.RequiredComponents...), pack.CompSymbols) {
+	for i, id := range append(append([]string{}, pack.RequiredComponents...), pack.CompSymbols, pack.CompAddonSource) {
 		order[id] = i
 	}
 	sort.Slice(m.Components, func(i, j int) bool { return order[m.Components[i].ID] < order[m.Components[j].ID] })

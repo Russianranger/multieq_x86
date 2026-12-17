@@ -29,6 +29,8 @@ func (l *Launcher) componentTarget(id string) string {
 		return l.Paths.MariaDB()
 	case pack.CompClient:
 		return l.Paths.ClientOverlay()
+	case pack.CompAddonSource:
+		return l.Paths.AddonSource()
 	}
 	return "" // the database is imported, not extracted
 }
@@ -241,6 +243,8 @@ func describe(id string) string {
 		return "the world database"
 	case pack.CompSymbols:
 		return "debug symbols"
+	case pack.CompAddonSource:
+		return "the client add-on source"
 	}
 	return id
 }

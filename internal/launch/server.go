@@ -61,13 +61,13 @@ func (l *Launcher) play(ctx context.Context) error {
 			return err
 		}
 		l.status("Preparing the game folder")
-		if err := l.prepareClientProgram(); err != nil {
+		if err := l.prepareClientProgram(ctx); err != nil {
 			return err
 		}
 		if err := l.startServer(ctx); err != nil {
 			return err
 		}
-	} else if err := l.prepareClientProgram(); err != nil {
+	} else if err := l.prepareClientProgram(ctx); err != nil {
 		return err
 	}
 	if err := l.prepareClientData(ctx, false); err != nil {

@@ -68,6 +68,64 @@ jobs:
           path: bin/*.exe
           retention-days: 14
 
+  addon:
+    name: Build the client add-on with the compiler from Microsoft (Windows)
+    # What "Build and install" under Customize, Client add-on does on a
+    # player's PC: download Microsoft's compiler, change a switch, build
+    # dinput8.dll and check it. The runner's own Visual Studio is not used.
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      TRIPTYCH_REPO: Russianranger/Triptych-Triumvirate
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: launcher
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TRIPTYCH_REPO }}
+          path: triptych
+          filter: blob:none
+          sparse-checkout: Release-NMS-Client
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: launcher/go.mod
+          cache: false
+      - name: Build multieqctl
+        working-directory: launcher
+        run: go build -o ..\multieqctl.exe ./cmd/multieqctl
+      - name: Build dinput8.dll (first build downloads the compiler)
+        shell: pwsh
+        run: |
+          foreach ($v in 'VSINSTALLDIR', 'VCINSTALLDIR', 'VCToolsInstallDir', 'WindowsSdkDir', 'INCLUDE', 'LIB', 'LIBPATH', 'CL', '_CL_', 'LINK', '_LINK_') {
+            Remove-Item "env:$v" -ErrorAction SilentlyContinue
+          }
+          $world = Join-Path $env:RUNNER_TEMP 'addon-world'
+          ./multieqctl.exe -data $world -addon-source triptych/Release-NMS-Client -accept-msvc-license `
+            -addon-switch isFovEnabled=off -addon-out (Join-Path $env:RUNNER_TEMP 'dinput8.dll') build-addon
+          if ($LASTEXITCODE -ne 0) { throw "build-addon failed (exit code $LASTEXITCODE)" }
+          $dll = Get-Item (Join-Path $env:RUNNER_TEMP 'dinput8.dll')
+          if ($dll.Length -lt 100KB) { throw "dinput8.dll is only $($dll.Length) bytes" }
+      - name: Build again with the downloaded compiler
+        shell: pwsh
+        run: |
+          $world = Join-Path $env:RUNNER_TEMP 'addon-world'
+          $out = ./multieqctl.exe -data $world -addon-switch isFovEnabled=on build-addon | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "the second build failed (exit code $LASTEXITCODE)" }
+          if ($out -match "Downloading Microsoft") { throw 'the second build downloaded the compiler again' }
+      - name: Keep the build and its log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: addon-build
+          path: |
+            ${{ runner.temp }}/dinput8.dll
+            ${{ runner.temp }}/addon-world/client-addon/build.json
+            ${{ runner.temp }}/addon-world/logs
+          retention-days: 14
+          if-no-files-found: ignore
+
   release:
     name: Publish launcher release
     if: startsWith(github.ref, 'refs/tags/launcher-v')

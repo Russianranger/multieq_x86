@@ -2,6 +2,8 @@ package launch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -343,5 +345,113 @@ func TestDatabaseOnlyRunsWhenNeeded(t *testing.T) {
 	}
 	if !strings.Contains(ui.Joined(), "no task has used it for a while") {
 		t.Fatalf("no idle close message:\n%s", ui.Joined())
+	}
+}
+
+// TestClientAddonBuild builds dinput8.dll from the pack's add-on source with
+// a changed switch, puts it in the game folder, keeps it across Play, rebuilds
+// it by itself when the server pack changes, and goes back to the server's.
+func TestClientAddonBuild(t *testing.T) {
+	fake := launchtest.BuildFake(t)
+	data := t.TempDir()
+	client := filepath.Join(t.TempDir(), "RoF2")
+	exe, err := spellbooktest.SyntheticExe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(client, "uifiles", "default"), 0o755)
+	os.WriteFile(filepath.Join(client, "eqgame.exe"), exe, 0o644)
+	ui := &launchtest.RecUI{}
+	packDir := launchtest.MakePack(t, fake, "v1")
+	l := newLauncher(t, packDir, data, ui)
+	l.Settings.ClientDir = client
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+
+	if v := l.AddonView(); v.SourceKind != "none" {
+		t.Fatalf("before install: %+v", v)
+	}
+	if err := l.PrepareClient(ctx); err != nil {
+		t.Fatalf("prepare: %v\n%s", err, ui.Joined())
+	}
+	serverDLL, _ := os.ReadFile(filepath.Join(client, "dinput8.dll"))
+	v := l.AddonView()
+	if v.SourceKind != "pack" || !v.NeedsDownload || len(v.Options) != 0 {
+		t.Fatalf("after install: %+v", v)
+	}
+	if err := l.FetchAddonSource(ctx); err != nil {
+		t.Fatalf("fetch source: %v\n%s", err, ui.Joined())
+	}
+	v = l.AddonView()
+	if v.NeedsDownload || len(v.Options) != 3 || v.Options[0].Name != "isFovEnabled" || !v.Options[0].Value || v.Options[2].Category != "NPC" {
+		t.Fatalf("options: %+v", v.Options)
+	}
+	if err := l.SetAddonOptions(map[string]bool{"isFovEnabled": false, "isMapWindowDisabled": false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetAddonOptions(map[string]bool{"noSuchSwitch": true}); err == nil {
+		t.Fatal("an unknown switch was accepted")
+	}
+	l.SetAddonOptions(map[string]bool{"isFovEnabled": false})
+	if _, err := l.BuildAddon(ctx, false); err == nil || !strings.Contains(err.Error(), "license") {
+		t.Fatalf("built without a compiler or a license: %v", err)
+	}
+
+	launchtest.FakeToolchain(t, fake, l.Paths.MSVC())
+	b, err := l.BuildAddon(ctx, false)
+	if err != nil {
+		t.Fatalf("build: %v\n%s", err, ui.Joined())
+	}
+	if len(b.Changed) != 1 || b.Changed[0] != "isFovEnabled" || b.Options["isFovEnabled"] || !b.Options["areRetroRacesEnabled"] || b.Pack != "v1" {
+		t.Fatalf("receipt: %+v", b)
+	}
+	got, _ := os.ReadFile(filepath.Join(client, "dinput8.dll"))
+	if sum := sha256.Sum256(got); hex.EncodeToString(sum[:]) != b.SHA256 {
+		t.Fatal("the game folder does not have the build")
+	}
+	if v := l.AddonView(); !v.Use || !v.Installed || v.Stale || v.Build == nil {
+		t.Fatalf("view after build: %+v", v)
+	}
+	if !strings.Contains(ui.Joined(), "Compiling the client add-on (2 of 2)") {
+		t.Fatalf("no compile progress:\n%s", ui.Joined())
+	}
+
+	// Preparing the game folder again keeps the build.
+	if err := l.PrepareClient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(filepath.Join(client, "dinput8.dll")); string(again) != string(got) {
+		t.Fatal("preparing the game folder replaced the build")
+	}
+
+	// A new server pack brings a new add-on source: the build is redone.
+	l.Source = &DirSource{Dir: launchtest.MakePack(t, fake, "v2")}
+	if err := l.InstallPack(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.PrepareClient(ctx); err != nil {
+		t.Fatalf("prepare after update: %v\n%s", err, ui.Joined())
+	}
+	if !strings.Contains(ui.Joined(), "Rebuilding your client add-on for server v2") {
+		t.Fatalf("no rebuild after the update:\n%s", ui.Joined())
+	}
+	if v := l.AddonView(); v.Build == nil || v.Build.Pack != "v2" || v.Stale || !v.Installed {
+		t.Fatalf("view after the update: %+v", v)
+	}
+
+	if err := l.UseServerAddon(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if back, _ := os.ReadFile(filepath.Join(client, "dinput8.dll")); string(back) != string(serverDLL) {
+		t.Fatal("the server's add-on did not come back")
+	}
+	if v := l.AddonView(); v.Use || v.Installed {
+		t.Fatalf("view after going back: %+v", v)
+	}
+	if err := l.PrepareClient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if back, _ := os.ReadFile(filepath.Join(client, "dinput8.dll")); string(back) != string(serverDLL) {
+		t.Fatal("preparing the game folder put the old build back")
 	}
 }

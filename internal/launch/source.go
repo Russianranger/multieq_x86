@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,6 +151,20 @@ func (g *GitHubSource) Fetch(ctx context.Context, c pack.Component, cacheDir str
 	return dest, nil
 }
 
+// FetchVersion downloads a component of a given published pack (not
+// necessarily the newest), from the release named after it.
+func (g *GitHubSource) FetchVersion(ctx context.Context, version string, c pack.Component, cacheDir string, progress func(done, total int64)) (string, error) {
+	dest := filepath.Join(cacheDir, c.File)
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return "", err
+	}
+	u := "https://github.com/" + g.Repo + "/releases/download/" + url.PathEscape(version) + "/" + url.PathEscape(c.File)
+	if err := g.Download.File(ctx, u, dest, c.SHA256, c.Size, progress); err != nil {
+		return "", fmt.Errorf("downloading %s: %w", c.File, err)
+	}
+	return dest, nil
+}
+
 // DirSource reads a pack from a folder holding manifest.json and the component
 // files, as produced by the server-pack build. Used for testing a pack before it
 // is published, and for installing without internet access.
@@ -165,6 +180,11 @@ func (d *DirSource) Resolve(context.Context) (*pack.Manifest, error) {
 		return nil, err
 	}
 	return pack.Parse(data)
+}
+
+// FetchVersion implements versionFetcher: a folder holds one pack.
+func (d *DirSource) FetchVersion(ctx context.Context, _ string, c pack.Component, cacheDir string, progress func(done, total int64)) (string, error) {
+	return d.Fetch(ctx, c, cacheDir, progress)
 }
 
 // Fetch implements Source. Files are used in place after their hash is checked.

@@ -133,6 +133,7 @@ func MakePack(t *testing.T, fake string, version string, createdAt ...string) st
 		pack.CompClient: {{Name: "dinput8.dll", Body: []byte("dll")}, {Name: "uifiles/default/NMS_Wnd.xml", Body: []byte("<x/>")}},
 		pack.CompDatabase: {{Name: "release-peq.sql",
 			Body: read(filepath.Join(here(), "..", "..", "mariadb", "testdata", "release-peq-head.sql"))}},
+		pack.CompAddonSource: AddonSource(version),
 	}
 	m := &pack.Manifest{Schema: pack.SchemaVersion, Name: "Triptych", Version: version, Channel: "test", CreatedAt: "2026-12-11T00:00:00Z"}
 	if len(createdAt) > 0 {
@@ -141,13 +142,14 @@ func MakePack(t *testing.T, fake string, version string, createdAt ...string) st
 	m.Server.LoginPort = 5999
 	m.Server.WorldDB = "release_peq"
 	m.Server.ZoneLauncher = "peq"
-	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompDatabase} {
+	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompDatabase, pack.CompAddonSource} {
 		file := id + "-" + version + ".zip"
 		p := filepath.Join(dir, file)
 		WriteZip(t, p, zips[id])
 		data := read(p)
 		sum := sha256.Sum256(data)
-		m.Components = append(m.Components, pack.Component{ID: id, File: file, Version: version, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))})
+		m.Components = append(m.Components, pack.Component{ID: id, File: file, Version: version, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)),
+			Optional: id == pack.CompAddonSource})
 	}
 	data, err := m.Marshal()
 	if err != nil {
@@ -157,6 +159,52 @@ func MakePack(t *testing.T, fake string, version string, createdAt ...string) st
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// AddonSource is a small client add-on source tree: a Release|Win32 DLL
+// project with a C++ and a C file, and three switches.
+func AddonSource(version string) []ZipEntry {
+	return []ZipEntry{
+		{Name: "eqgame_dll/eqgame_dll.vcxproj", Body: []byte(`<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration"><ConfigurationType>DynamicLibrary</ConfigurationType><CharacterSet>MultiByte</CharacterSet></PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'"><TargetName>dinput8</TargetName></PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile><Optimization>Disabled</Optimization><RuntimeLibrary>MultiThreaded</RuntimeLibrary><ExceptionHandling /><CompileAs>CompileAsCpp</CompileAs></ClCompile>
+    <Link><ModuleDefinitionFile>dinput8.def</ModuleDefinitionFile></Link>
+  </ItemDefinitionGroup>
+  <ItemGroup><ClCompile Include="eqgame.cpp" /><ClCompile Include="nms_vorbis.c"><CompileAs>CompileAsC</CompileAs></ClCompile></ItemGroup>
+</Project>`)},
+		{Name: "eqgame_dll/_options.h", Body: []byte("// isFovEnabled if set to true will enable the /fov and /camera commands\r\nbool isFovEnabled = true;\r\n\r\n" +
+			"// isMapWindowDisabled if set to true disables the map\r\nbool isMapWindowDisabled = false;\r\n\r\n// ***** NPC *******\r\n" +
+			"// areRetroRacesEnabled remaps races (" + version + ")\r\nbool areRetroRacesEnabled = true;\r\n")},
+		{Name: "eqgame_dll/eqgame.cpp", Body: []byte("#include \"_options.h\"\r\n")},
+		{Name: "eqgame_dll/nms_vorbis.c", Body: []byte("int vorbis;\r\n")},
+		{Name: "eqgame_dll/dinput8.def", Body: []byte("LIBRARY dinput8\r\nEXPORTS\r\nDirectInput8Create @1\r\n")},
+		{Name: "Detours/inc/detours.h", Body: []byte("// detours\r\n")},
+	}
+}
+
+// FakeToolchain puts the stand-in program where the portable compiler goes,
+// as cl.exe and link.exe.
+func FakeToolchain(t *testing.T, fake, dir string) {
+	t.Helper()
+	bin, err := os.ReadFile(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := filepath.Join(dir, "VC", "Tools", "MSVC", "14.44.35207", "bin", "Hostx86", "x86")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cl.exe", "link.exe"} {
+		if err := os.WriteFile(filepath.Join(tools, name), bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.MkdirAll(filepath.Join(dir, "Windows Kits", "10", "Include", "10.0.26100.0", "um"), 0o755)
+	if err := os.WriteFile(filepath.Join(dir, "toolchain.json"), []byte(`{"msvc":"14.44.35207","sdk":"10.0.26100.0","license":"https://example.test/license"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // FreePort finds a free TCP port.

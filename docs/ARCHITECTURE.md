@@ -86,6 +86,7 @@ component:
 | maps | `maps-<v>.zip` | `server\maps\` | about 1 GB |
 | quests | `quests-<v>.zip` | `server\quests\` | `Release-NMS-Quests` plus `Release-NMS-Plugins` as `quests\plugins` |
 | client | `client-<v>.zip` | `runtime\client\`, then the game folder | `dinput8.dll` and `ClientFiles` |
+| addon-source | `addon-source-<v>.zip` | `runtime\addon-source\`, only when the player builds the add-on | `Release-NMS-Client` without `ClientFiles` and `SpellIcons`; optional (older packs lack it) |
 | perl | `perl-5.24.4.1.zip` | `runtime\perl\` | the Perl the server was compiled against |
 | mariadb | `mariadb-12.3.3.zip` | `runtime\mariadb\` | |
 | database | `release-peq-<date>.zip` | imported, not unpacked | only on first install |
@@ -111,11 +112,12 @@ is not the default):
 settings.json    choices and generated passwords (this PC only)
 installed.json   what is installed      pack-manifest.json   the installed pack's manifest
 cache\           downloaded zips
-runtime\perl\    runtime\mariadb\    runtime\client\
+runtime\perl\    runtime\mariadb\    runtime\client\    runtime\addon-source\    runtime\msvc\ (the compiler, once downloaded)
 database\my.ini  database\client.cnf (root password for the tools)  database\mysql\ (databases)
 server\          programs, eqemu_config.json, login.json, rule-catalog.json, maps\, quests\, shared\, logs\, lon_data\
 backups\         release_peq-<time>-<reason>.sql.gz, rules-pending.json while a migration runs, nektulos\
 client-backup\   originals of every game file changed, and ledger.json
+client-addon\    state.json (switches, source folder, license accepted), dinput8.dll and build.json of the last build
 logs\            launcher.log, console-*.log of every server program, mariadb*.log
 exports\         log bundles made for getting help (passwords removed)
 ```
@@ -202,6 +204,35 @@ All server programs run hidden with their output in `logs\console-*.log`. The
 launcher puts itself in a job object with kill-on-close, so if it crashes
 every server program ends with it; the game is started outside the job.
 
+## Building the client add-on
+
+`internal/msvc` downloads a portable compiler the way Visual Studio's
+installer would, but only what one 32-bit DLL needs: it reads Microsoft's
+channel (`https://aka.ms/vs/17/release/channel`) and package list, picks the
+newest MSVC 14.x and Windows SDK, downloads the x86-hosted x86 tools, the CRT
+headers and libraries and the redistributable DLLs the tools need (VSIX files,
+unzipped) and the SDK's headers, UCRT and x86 libraries (MSIs and their cabs,
+extracted with `msiexec /a`, which installs nothing), checks every file's
+SHA-256 from the package list, and writes `toolchain.json`. The player accepts
+the Build Tools' license terms first; the window links them.
+
+`internal/addon` reads the project instead of running MSBuild:
+`eqgame_dll.vcxproj`'s Release|Win32 configuration becomes cl.exe and
+link.exe options (warning level, optimisation, runtime, packing, defines,
+include and library folders, module definition file, default libraries), with
+C++ and C files compiled in two `/MP` batches through response files. The
+switches are the `bool name = true/false;` lines of `_options.h`, with the
+comments above them as descriptions; the build works on a copy of the source
+with the player's values written in. The result must be a 32-bit DLL that
+exports `DirectInput8Create`, or it is not installed.
+
+The source is the installed pack's `addon-source` component (downloaded when
+the page first needs it) or a folder the player chooses. The DLL goes into the
+game folder through the same ledger as the other files, so Restore puts the
+original back. After each Play prepares the game folder, the player's build is
+put back over the server's copy; a build made from an older pack's source is
+rebuilt first, and if that fails the server's add-on is used and Play goes on.
+
 ## Testing
 
 `go test ./...` runs everything that does not need Windows, including the
@@ -214,4 +245,9 @@ installed. The Windows job in CI runs the same tests on Windows and
 `MultiEQ.exe -selftest`, which loads the window in headless Edge and checks
 that the page drew the launcher's state. Every server pack is booted on a
 Windows runner before it is published; the boot test also checks that world
-saved the zones at shutdown and that the database stopped with the server.
+saved the zones at shutdown and that the database stopped with the server, and
+then builds the client add-on from the pack's source. The add-on job of the
+launcher workflow downloads the compiler from Microsoft on a clean Windows
+runner and builds `dinput8.dll` with a changed switch, then again with the
+downloaded compiler; the stand-in programs play cl.exe and link.exe in the Go
+tests.

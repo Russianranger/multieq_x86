@@ -203,6 +203,18 @@ func InstallOverlay(clientDir, overlayDir string, l *Ledger) (int, error) {
 	return n, err
 }
 
+// InstallFile copies src into the game folder as rel, keeping the original
+// for Restore.
+func InstallFile(clientDir, rel, src string, l *Ledger) error {
+	if err := l.Touch(clientDir, rel); err != nil {
+		return err
+	}
+	if err := copyFile(src, filepath.Join(clientDir, rel)); err != nil {
+		return fmt.Errorf("copying %s into the game folder: %w", rel, err)
+	}
+	return nil
+}
+
 // WriteEqhost points the client at the local login server.
 func WriteEqhost(clientDir, host string, port int, l *Ledger) error {
 	if err := l.Touch(clientDir, "eqhost.txt"); err != nil {

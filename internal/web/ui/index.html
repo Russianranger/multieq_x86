@@ -103,7 +103,7 @@
  <button type="button" data-tab="setup">Setup</button><button type="button" data-tab="server">Server</button><button type="button" data-tab="updates">Updates &amp; builds</button><button type="button" data-tab="files">Backups &amp; files</button>
 </nav>
 <nav class="secondary-nav" aria-label="Customize sections" data-nav-area="customize" hidden>
- <button type="button" data-tab="gameplay">Gameplay</button><button type="button" data-tab="players">Players</button><button type="button" data-tab="database">Database</button>
+ <button type="button" data-tab="gameplay">Gameplay</button><button type="button" data-tab="players">Players</button><button type="button" data-tab="database">Database</button><button type="button" data-tab="addon">Client add-on</button>
 </nav>
 <nav class="secondary-nav" aria-label="Settings sections" data-nav-area="settings" hidden>
  <button type="button" data-tab="client">Client</button><button type="button" data-tab="fixes">Repairs</button><button type="button" data-tab="logs">Logs</button><button type="button" data-tab="theme">Launcher theme</button>
@@ -277,6 +277,42 @@
  </article>
 </section>
 
+<!-- Customize → Client add-on -->
+<section id="addon" class="tab" aria-label="Client add-on">
+ <div class="section-title"><h2>Client add-on</h2><span>DINPUT8.DLL</span></div>
+ <div id="addon-pending" class="pending" hidden><span id="addon-pending-text"></span> <button type="button" class="secondary" id="addon-pending-build">Build and install</button></div>
+ <div class="grid">
+  <article class="card">
+   <div class="card-heading"><h3>Your add-on</h3><span class="tag" id="addon-tag">Server's</span></div>
+   <p>The add-on (dinput8.dll) gives the game Triptych's client features. GitHub builds it with every server; here you can build it on this PC with your own switches. MultiEQ keeps the original file and rebuilds yours by itself when the server is updated.</p>
+   <dl class="facts" id="addon-facts"></dl>
+   <div class="buttons"><button type="button" id="addon-build">Build and install</button><button type="button" class="secondary" id="addon-server" hidden>Use the server's add-on</button></div>
+   <p class="field-error" id="addon-problem" hidden></p>
+  </article>
+  <article class="card">
+   <div class="card-heading"><h3>Source</h3><span class="tag" id="addon-source-tag">—</span></div>
+   <p id="addon-source-text">The add-on is built from the Triptych source that comes with the server.</p>
+   <div class="buttons"><button type="button" class="secondary" id="addon-fetch" hidden>Download the source</button></div>
+   <details class="more">
+    <summary>Build from my own source folder</summary>
+    <p class="hint">A Release-NMS-Client folder, or a Triptych checkout that has one. Use this to try changes to the add-on's code.</p>
+    <div class="path-bar"><input id="addon-folder" type="text" spellcheck="false" autocomplete="off" aria-label="Add-on source folder"><button type="button" class="secondary" id="addon-browse">Browse…</button><button type="button" id="addon-folder-use">Use folder</button></div>
+    <button type="button" class="quiet" id="addon-pack-source" hidden>Go back to the server's source</button>
+   </details>
+  </article>
+ </div>
+ <article class="card">
+  <div class="card-heading"><h3>Switches</h3><span id="addon-count"></span></div>
+  <div class="rules-toolbar single">
+   <div><label for="addon-search">Find a switch</label><input id="addon-search" type="search" spellcheck="false" autocomplete="off" placeholder="fov, map, races…"></div>
+   <label class="check"><input type="checkbox" id="addon-changed"> Only switches that differ from the source's defaults</label>
+  </div>
+  <div class="buttons"><button type="button" id="addon-save" disabled>Save switches</button><button type="button" class="quiet" id="addon-discard" disabled>Discard</button><button type="button" class="quiet" id="addon-reset">Reset to the defaults</button></div>
+  <p class="hint" id="addon-status">The switches come from the add-on's _options.h. Saved switches are used at the next build and kept across server updates.</p>
+ </article>
+ <div id="addon-list"></div>
+</section>
+
 <!-- Settings → Client -->
 <section id="client" class="tab" aria-label="Client">
  <div class="section-title"><h2>Game client</h2><span>EVERQUEST ROF2</span></div>
@@ -287,6 +323,7 @@
   <div id="client-candidates" class="candidates"></div>
   <button type="button" class="quiet" id="client-find">Look for game folders</button>
   <ul class="checklist" id="client-checks"></ul>
+  <p class="hint">The client add-on (dinput8.dll) can be built with your own switches under Customize → Client add-on.</p>
   <div class="buttons"><button type="button" class="secondary" id="client-prepare">Prepare game folder</button><button type="button" class="secondary" data-open="client">Open game folder</button><button type="button" class="danger" id="client-restore">Restore original files</button></div>
  </article>
  <article class="card">
@@ -357,6 +394,7 @@
  <form method="dialog">
   <h3 id="confirm-title">Are you sure?</h3>
   <p id="confirm-text"></p>
+  <p id="confirm-more" hidden><a id="confirm-link" target="_blank" rel="noopener"></a></p>
   <div class="buttons"><button type="submit" value="ok" id="confirm-ok">Continue</button><button type="submit" value="cancel" class="secondary">Cancel</button></div>
  </form>
 </dialog>

@@ -371,3 +371,62 @@ func TestPageMatchesScript(t *testing.T) {
 		t.Error("app.js uses innerHTML; set text instead")
 	}
 }
+
+// TestAddonThroughTheAPI follows the add-on page: no source before the server
+// is installed, then the source download, switches and a build with the
+// stand-in compiler.
+func TestAddonThroughTheAPI(t *testing.T) {
+	fake := launchtest.BuildFake(t)
+	st := state.NewSettings("triptych")
+	l := &launch.Launcher{Profile: "triptych", Paths: launch.Paths{Data: t.TempDir()}, Settings: st,
+		Source: &launch.DirSource{Dir: launchtest.MakePack(t, fake, "v1")}}
+	s, ts := newTestServer(t, l)
+	wait := func(what string) State {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Minute)
+		for time.Now().Before(deadline) {
+			var cur State
+			call(t, ts, s, "GET", "/api/state", nil, &cur)
+			if !cur.Activity.Busy && cur.Result != nil && strings.Contains(cur.Result.Title, what) {
+				return cur
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+		return State{}
+	}
+	var v launch.AddonView
+	if code := call(t, ts, s, "GET", "/api/addon", nil, &v); code != 200 || v.SourceKind != "none" || v.Options == nil {
+		t.Fatalf("before install: %d %+v", code, v)
+	}
+	call(t, ts, s, "POST", "/api/pack/install", map[string]any{}, nil)
+	wait("Install the server files")
+	call(t, ts, s, "POST", "/api/addon/fetch", map[string]any{}, nil)
+	if cur := wait("add-on source"); !cur.Result.OK {
+		t.Fatalf("fetch: %+v", cur.Result)
+	}
+	call(t, ts, s, "GET", "/api/addon", nil, &v)
+	if v.SourceKind != "pack" || v.NeedsDownload || len(v.Options) != 3 {
+		t.Fatalf("after fetch: %+v", v)
+	}
+	var bad map[string]string
+	if code := call(t, ts, s, "POST", "/api/addon/options", map[string]any{"values": map[string]bool{"nope": true}}, &bad); code != 400 || bad["error"] == "" {
+		t.Fatalf("unknown switch: %d %v", code, bad)
+	}
+	if code := call(t, ts, s, "POST", "/api/addon/options", map[string]any{"values": map[string]bool{"isMapWindowDisabled": true}}, nil); code != 200 {
+		t.Fatalf("save switch: %d", code)
+	}
+	if code := call(t, ts, s, "POST", "/api/addon/source", map[string]any{"dir": t.TempDir()}, &bad); code != 400 || !strings.Contains(bad["error"], "not the client add-on source") {
+		t.Fatalf("a folder without the source was accepted: %d %v", code, bad)
+	}
+	launchtest.FakeToolchain(t, fake, l.Paths.MSVC())
+	call(t, ts, s, "POST", "/api/addon/build", map[string]any{}, nil)
+	cur := wait("Build the client add-on")
+	if !cur.Result.OK || !strings.Contains(cur.Result.Message, "1 switch changed") {
+		t.Fatalf("build: %+v", cur.Result)
+	}
+	call(t, ts, s, "GET", "/api/addon", nil, &v)
+	if v.Build == nil || !v.Use || len(v.Build.Changed) != 1 || v.Build.Changed[0] != "isMapWindowDisabled" {
+		t.Fatalf("after build: %+v", v)
+	}
+}

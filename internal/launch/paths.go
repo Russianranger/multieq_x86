@@ -45,6 +45,9 @@ func (p Paths) SettingsFile() string  { return p.join("settings.json") }
 func (p Paths) InstalledFile() string { return p.join("installed.json") }
 func (p Paths) ManifestFile() string  { return p.join("pack-manifest.json") }
 func (p Paths) RulesJournal() string  { return p.join("backups", "rules-pending.json") }
+func (p Paths) AddonDir() string      { return p.join("client-addon") }            // the add-on build: settings, last DLL, work folder
+func (p Paths) AddonSource() string   { return p.join("runtime", "addon-source") } // the add-on source from the server pack
+func (p Paths) MSVC() string          { return p.join("runtime", "msvc") }         // the portable compiler that builds it
 
 // Ensure creates the folders that must always exist.
 func (p Paths) Ensure() error {

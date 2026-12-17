@@ -34,6 +34,8 @@ on:
       - 'internal/mariadb/**'
       - 'internal/eqemu/**'
       - 'internal/procs/**'
+      - 'internal/addon/**'
+      - 'internal/msvc/**'
 
 permissions:
   contents: read
@@ -191,6 +193,9 @@ jobs:
       - name: Load pinned versions
         shell: bash
         run: grep -E '^[A-Z0-9_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
+      - name: Stage addon-source-${{ needs.resolve.outputs.filever }}.zip (before the build, so no build output is in it)
+        shell: pwsh
+        run: ./launcher/packaging/client/source.ps1 -Source triptych -Out dist -Version "${{ needs.resolve.outputs.filever }}"
       - uses: microsoft/setup-msbuild@v2
       - name: Build
         working-directory: triptych/Release-NMS-Client
@@ -201,7 +206,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pack-client
-          path: dist/client-*.zip
+          path: |
+            dist/client-*.zip
+            dist/addon-source-*.zip
           retention-days: 3
 
   content:
@@ -279,6 +286,15 @@ jobs:
           ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' `
             -pack-dir dist -no-client -smoke 120s launch
           if ($LASTEXITCODE -ne 0) { throw "the pack did not boot (exit code $LASTEXITCODE)" }
+      - name: Build the client add-on from the pack's source with the compiler from Microsoft
+        # What "Build and install" does on a player's PC. It does not hold up
+        # the release: players get GitHub's build of the add-on either way.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' -pack-dir dist `
+            -accept-msvc-license -addon-out 'D:\multieq-smoke\dinput8-local.dll' build-addon
+          if ($LASTEXITCODE -ne 0) { throw "the add-on did not build (exit code $LASTEXITCODE)" }
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4

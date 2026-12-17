@@ -4,11 +4,17 @@
 //	multieqctl [flags] launch          set up, start the server and open the game
 //	multieqctl [flags] restore-client  put back the original game files
 //	multieqctl [flags] status          print what the launcher window shows, as JSON
+//	multieqctl [flags] build-addon     build the client add-on (dinput8.dll) on this PC
 //	multieqctl version
 //
 // With -no-client only the server is set up and started. With -smoke the
 // server is checked for that long and then stopped; otherwise it keeps
 // running until Ctrl+C.
+//
+// build-addon downloads Microsoft's C++ compiler the first time (pass
+// -accept-msvc-license to accept its license terms), builds dinput8.dll from
+// the installed server pack's source or from -addon-source, and puts it in the
+// game folder when one is set. -addon-switch name=on|off changes a switch.
 package main
 
 import (
@@ -91,9 +97,15 @@ func main() {
 		smoke      = flag.Duration("smoke", 0, "check the running server for this long, then stop it and exit")
 		dbPort     = flag.Int("db-port", 0, "MariaDB port (default 13306)")
 		quiet      = flag.Bool("quiet", false, "do not print server output")
+
+		addonSource   = flag.String("addon-source", "", "build-addon: build from this folder (Release-NMS-Client or a Triptych checkout)")
+		acceptLicense = flag.Bool("accept-msvc-license", false, "build-addon: accept Microsoft's license terms for the compiler download")
+		addonOut      = flag.String("addon-out", "", "build-addon: also copy the built dinput8.dll to this file")
+		addonSwitches multiFlag
 	)
+	flag.Var(&addonSwitches, "addon-switch", "build-addon: name=on|off for a switch of the add-on's _options.h (repeatable)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: multieqctl [flags] launch|restore-client|status|version\n\n")
+		fmt.Fprintf(os.Stderr, "usage: multieqctl [flags] launch|restore-client|status|build-addon|version\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -146,6 +158,12 @@ func main() {
 			fail(err)
 		}
 		fmt.Println(msg)
+	case "build-addon":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer cancel()
+		if err := buildAddon(ctx, l, *addonSource, addonSwitches, *acceptLicense, *addonOut); err != nil {
+			fail(err)
+		}
 	case "launch":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer cancel()
@@ -176,6 +194,71 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+func buildAddon(ctx context.Context, l *launch.Launcher, source string, switches []string, accept bool, out string) error {
+	if source != "" {
+		abs, err := filepath.Abs(source)
+		if err != nil {
+			return err
+		}
+		if err := l.SetAddonSource(abs); err != nil {
+			return err
+		}
+	} else if l.InstalledPack() == nil {
+		if err := l.InstallPack(ctx); err != nil {
+			return err
+		}
+	}
+	if v := l.AddonView(); v.NeedsDownload {
+		if err := l.FetchAddonSource(ctx); err != nil {
+			return err
+		}
+	}
+	if len(switches) > 0 {
+		values := map[string]bool{}
+		for _, o := range l.AddonView().Options {
+			values[o.Name] = o.Value
+		}
+		for _, sw := range switches {
+			name, val, ok := strings.Cut(sw, "=")
+			on, known := map[string]bool{"on": true, "true": true, "1": true, "off": false, "false": false, "0": false}[strings.ToLower(val)]
+			if !ok || !known {
+				return fmt.Errorf("-addon-switch %q: use name=on or name=off", sw)
+			}
+			values[name] = on
+		}
+		if err := l.SetAddonOptions(values); err != nil {
+			return err
+		}
+	}
+	b, err := l.BuildAddon(ctx, accept)
+	if err != nil {
+		if !accept && strings.Contains(err.Error(), "license") {
+			if lic, lerr := l.AddonLicense(ctx); lerr == nil {
+				return fmt.Errorf("%w\nMicrosoft's license terms: %s\nPass -accept-msvc-license to accept them", err, lic)
+			}
+		}
+		return err
+	}
+	data, _ := json.MarshalIndent(b, "", "  ")
+	fmt.Println(string(data))
+	if out != "" {
+		src, err := os.ReadFile(filepath.Join(l.Paths.AddonDir(), "dinput8.dll"))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(out, src, 0o644); err != nil {
+			return err
+		}
+		fmt.Println("Copied dinput8.dll to", out)
+	}
+	return nil
 }
 
 // smokeTest checks that every server program stays up and the login and world

@@ -41,7 +41,7 @@ For playing on this PC either answer works.
 | **Play** | the main button (Set up and play, Play Triptych, Return to game) and the world's readiness checklist |
 | **Controls** (top right) | start, restart and stop the server; start or close the game; Database, Server and Client status |
 | **Manage** | Setup (each step on its own, importing your own database), Server (status, network address for other PCs, zone workers), Updates & builds, Backups & files |
-| **Customize** | Gameplay rules (every server rule with its description, checked before saving), Players (accounts, characters, game master status), Database (SQL editor, tables) |
+| **Customize** | Gameplay rules (every server rule with its description, checked before saving), Players (accounts, characters, game master status), Database (SQL editor, tables), Client add-on (build `dinput8.dll` with your own switches) |
 | **Settings** | Client (game folder, restore the original game files), Repairs, Logs (live activity, log files, export for help), Launcher theme (Default, Necromancer, Monk, 1999) |
 
 ### The portable database
@@ -51,6 +51,20 @@ installed into Windows and nothing runs as a service. It starts when the server
 starts and stops when the server stops. The editors under Customize can work
 while the server is off: the database then opens for a moment and closes by
 itself after two idle minutes (or at once with **Stop database now**).
+
+### The client add-on (dinput8.dll)
+
+GitHub builds Triptych's client add-on with every server, and Play copies it
+into the game folder. To change its switches (the `_options.h` settings, such
+as the field-of-view commands or the retro races), open **Customize → Client
+add-on**, choose the switches and press **Build and install**. The first build
+downloads Microsoft's C++ compiler and Windows SDK (about 400 MB, once, after
+you accept Microsoft's license terms) into the world folder: nothing is
+installed into Windows and no administrator rights are needed. A build takes a
+minute or two. MultiEQ keeps the original file, rebuilds your add-on by itself
+when the server is updated, and **Use the server's add-on** goes back. It can
+also build from your own `Release-NMS-Client` folder, to try changes to the
+add-on's code. `multieqctl build-addon` does the same from a console.
 
 ### Where things are
 
