@@ -37,7 +37,7 @@ const ChannelURL = "https://aka.ms/vs/17/release/channel"
 const ToolchainFile = "toolchain.json"
 
 // SizeHint is shown before the first download.
-const SizeHint = "about 400 MB"
+const SizeHint = "about 320 MB to download, 1.5 GB on disk"
 
 // Toolchain is an unpacked compiler and SDK.
 type Toolchain struct {

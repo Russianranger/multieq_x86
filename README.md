@@ -58,10 +58,10 @@ GitHub builds Triptych's client add-on with every server, and Play copies it
 into the game folder. To change its switches (the `_options.h` settings, such
 as the field-of-view commands or the retro races), open **Customize → Client
 add-on**, choose the switches and press **Build and install**. The first build
-downloads Microsoft's C++ compiler and Windows SDK (about 400 MB, once, after
-you accept Microsoft's license terms) into the world folder: nothing is
-installed into Windows and no administrator rights are needed. A build takes a
-minute or two. MultiEQ keeps the original file, rebuilds your add-on by itself
+downloads Microsoft's C++ compiler and Windows SDK (about 320 MB to download
+and 1.5 GB on disk, once, after you accept Microsoft's license terms) into the
+world folder: nothing is installed into Windows and no administrator rights
+are needed. A build takes about a minute. MultiEQ keeps the original file, rebuilds your add-on by itself
 when the server is updated, and **Use the server's add-on** goes back. It can
 also build from your own `Release-NMS-Client` folder, to try changes to the
 add-on's code. `multieqctl build-addon` does the same from a console.
