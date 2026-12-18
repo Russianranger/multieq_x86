@@ -6,8 +6,8 @@ name: Server pack
 # launcher before it is published.
 #
 # Run it from the Actions tab ("Run workflow") to build a branch or tag of the
-# fork. Pushes to claude/** branches that touch the packaging or the code the
-# boot test runs build a test pack.
+# fork. Pushes that touch the packaging or the code the boot test runs build a
+# pack: a stable one from main, a test one from claude/** branches.
 
 on:
   workflow_dispatch:
@@ -24,7 +24,7 @@ on:
         options: [test, stable]
         default: test
   push:
-    branches: ['claude/**']
+    branches: ['claude/**', 'main']
     paths:
       - 'packaging/**'
       - '.github/workflows/server-pack.yml'
@@ -47,7 +47,8 @@ concurrency:
 env:
   TRIPTYCH_REPO: ${{ inputs.triptych_repo || 'Russianranger/Triptych-Triumvirate' }}
   TRIPTYCH_REF: ${{ inputs.triptych_ref || 'main' }}
-  CHANNEL: ${{ inputs.channel || 'test' }}
+  # Packs built from main are stable releases; from other branches, test builds.
+  CHANNEL: ${{ inputs.channel || (github.ref == 'refs/heads/main' && 'stable' || 'test') }}
 
 jobs:
   resolve:

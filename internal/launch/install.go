@@ -55,12 +55,19 @@ func (l *Launcher) wanted(m *pack.Manifest) []pack.Component {
 	return out
 }
 
+// sameFiles reports whether an installed component already holds the files
+// of c: the same zip, or a newer pack's zip of the same files.
+func sameFiles(have state.InstalledComponent, c pack.Component) bool {
+	return strings.EqualFold(have.SHA256, c.SHA256) ||
+		(c.ContentSHA256 != "" && strings.EqualFold(have.ContentSHA256, c.ContentSHA256))
+}
+
 func (l *Launcher) needsInstall(c pack.Component) bool {
 	if c.ID == pack.CompDatabase {
 		return !l.installed.DatabaseImported
 	}
 	have, ok := l.installed.Components[c.ID]
-	if !ok || !strings.EqualFold(have.SHA256, c.SHA256) {
+	if !ok || !sameFiles(have, c) {
 		return true
 	}
 	target := l.componentTarget(c.ID)
@@ -96,13 +103,29 @@ func (l *Launcher) checkSpace(todo []pack.Component) error {
 // installComponents downloads and unpacks every component that changed.
 func (l *Launcher) installComponents(ctx context.Context, m *pack.Manifest) error {
 	var todo []pack.Component
+	var unchanged []string
 	for _, c := range l.wanted(m) {
 		if l.needsInstall(c) {
 			todo = append(todo, c)
+			continue
 		}
+		// A newer pack with the same files: nothing to download, only the
+		// record changes.
+		if have, ok := l.installed.Components[c.ID]; ok && c.ID != pack.CompDatabase && !strings.EqualFold(have.SHA256, c.SHA256) {
+			have.SHA256, have.Version = c.SHA256, c.Version
+			l.installed.Components[c.ID] = have
+			unchanged = append(unchanged, describe(c.ID))
+		}
+	}
+	if len(unchanged) > 0 {
+		if err := l.saveInstalled(); err != nil {
+			return err
+		}
+		l.logf("Unchanged in %s, so not downloaded again: %s.", m.Version, strings.Join(unchanged, ", "))
 	}
 	if len(todo) == 0 {
 		l.logf("All server files are up to date (%s).", m.Version)
+		l.pruneCache(m)
 		return nil
 	}
 	if err := l.checkSpace(todo); err != nil {
@@ -125,7 +148,7 @@ func (l *Launcher) installComponents(ctx context.Context, m *pack.Manifest) erro
 			return fmt.Errorf("installing %s: %w", describe(c.ID), err)
 		}
 		l.installed.Components[c.ID] = state.InstalledComponent{
-			SHA256: c.SHA256, Version: c.Version, InstalledAt: time.Now().UTC(), Entries: entries,
+			SHA256: c.SHA256, ContentSHA256: c.ContentSHA256, Version: c.Version, InstalledAt: time.Now().UTC(), Entries: entries,
 		}
 		if c.ID == pack.CompMariaDB {
 			l.mariadbUpdated = true
@@ -136,7 +159,49 @@ func (l *Launcher) installComponents(ctx context.Context, m *pack.Manifest) erro
 		l.logf("Installed %s %s.", describe(c.ID), c.Version)
 	}
 	l.progress(-1, 0)
+	l.pruneCache(m)
 	return nil
+}
+
+// pruneCache deletes downloads that are no longer needed once their
+// component is unpacked: everything in the download folder except the world
+// database while it waits to be imported (and its partial download).
+func (l *Launcher) pruneCache(m *pack.Manifest) {
+	keep := ""
+	if c, ok := m.Component(pack.CompDatabase); ok && !l.installed.DatabaseImported {
+		keep = c.File
+	}
+	entries, err := os.ReadDir(l.Paths.Cache())
+	if err != nil {
+		return
+	}
+	var freed int64
+	for _, e := range entries {
+		if keep != "" && (e.Name() == keep || e.Name() == keep+".part") {
+			continue
+		}
+		p := filepath.Join(l.Paths.Cache(), e.Name())
+		size := dirSize(p)
+		if err := os.RemoveAll(p); err == nil {
+			freed += size
+		}
+	}
+	if freed >= 1<<20 {
+		l.logf("Removed %s of downloads that are no longer needed.", humanBytes(freed))
+	}
+}
+
+func dirSize(p string) int64 {
+	var n int64
+	filepath.WalkDir(p, func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if fi, err := d.Info(); err == nil {
+				n += fi.Size()
+			}
+		}
+		return nil
+	})
+	return n
 }
 
 // unpack extracts a component zip into a staging folder, then swaps each

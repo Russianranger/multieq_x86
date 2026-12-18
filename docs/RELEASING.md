@@ -2,7 +2,10 @@
 
 ## Server packs
 
-Server packs are built by **Actions → Server pack → Run workflow**:
+Every push to `main` that touches the packaging or the code the boot test
+runs builds and publishes a **stable** server pack; pushes to `claude/**`
+branches publish **test** packs. A pack can also be built by hand with
+**Actions → Server pack → Run workflow**:
 
 | Input | Meaning |
 | --- | --- |
@@ -47,17 +50,23 @@ latest release, so
 `https://github.com/Russianranger/multieq_x86/releases/latest/download/MultiEQ.exe`
 always gets the newest launcher.
 
+Launchers already installed find the release by themselves (Play page,
+**Update and restart**): the updater takes `MultiEQ.exe` from the release
+GitHub marks as the latest and checks it against GitHub's SHA-256 of the
+file, or against `MultiEQ.exe.sha256`, which the workflow attaches too. Keep
+the tag format: the updater reads the version from it, and a downloaded
+`MultiEQ.exe` must print that same version for `-version`.
+
 The executables are not code-signed, so SmartScreen (and Smart App Control,
 where it is on) warns about them. Signing needs a certificate, for example
 Azure Trusted Signing, and a signing step in `launcher.yml`.
 
 ## Order for the first release
 
-1. Run *Server pack* with channel `stable` (packs built before the rules
-   catalog existed still work; the gameplay editor then guesses each rule's
-   type from its value).
-2. Tag `launcher-v0.2.0`.
-3. Send the `MultiEQ.exe` link.
+1. Merge into `main`; the push builds the first stable server pack.
+2. Tag `launcher-v0.2.0` on `main`.
+3. Send the `MultiEQ.exe` link. Later launcher releases reach installed
+   launchers through **Update and restart**.
 
 ## Known issues in the inputs
 

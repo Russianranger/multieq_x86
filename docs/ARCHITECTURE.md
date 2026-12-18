@@ -92,10 +92,17 @@ component:
 | database | `release-peq-<date>.zip` | imported, not unpacked | only on first install |
 | symbols | `symbols-<v>.zip` | not downloaded | `.pdb` files for crash dumps |
 
-The manifest lists each file's SHA-256 and size. The launcher downloads only
-components whose hash differs from what it installed, into `cache\`, and
+The manifest lists each file's SHA-256 and size, and its content hash: the
+SHA-256 of every file's name, size and SHA-256 inside the zip, in name order
+(`pack.ContentHash`, written by `packtool manifest`). Every pack zips its
+components afresh, so the zips of two packs never match byte for byte even
+when they hold the same files; the content hash does. The launcher downloads
+only components whose zip and content both differ from what it installed
+(for an unchanged component it only updates its record), into `cache\`, and
 resumes interrupted downloads. A component is unpacked into `.staging\` and
 then swapped in entry by entry; entries a newer version dropped are removed.
+Once the components are in place, `cache\` is emptied except for the world
+database while it waits to be imported.
 
 Server packs are published with `--latest=false`, so "latest release" always
 means the launcher and `releases/latest/download/MultiEQ.exe` stays a fixed
@@ -203,6 +210,25 @@ database, the database updates) offer no Cancel in the window.
 All server programs run hidden with their output in `logs\console-*.log`. The
 launcher puts itself in a job object with kill-on-close, so if it crashes
 every server program ends with it; the game is started outside the job.
+
+## Updating the launcher
+
+`internal/selfupdate` looks at the release GitHub marks as the latest (the
+launcher releases; server packs are published without the mark), or else
+the newest `launcher-v*` release in the list, and compares versions
+(a development build, `0.0.0-dev+<commit>`, is older than any release). The
+window checks once when it opens. **Update and restart** downloads
+`MultiEQ.exe` as `MultiEQ.exe.new` beside the running program, checks it
+against GitHub's SHA-256 of the file (or `MultiEQ.exe.sha256` from the
+release), checks that it is a 64-bit Windows program and that it prints the
+release's version when run with `-version`. Only then is the server stopped
+(when running; the game must be closed), the running program renamed to
+`MultiEQ.exe.old` (Windows allows renaming a running program, not replacing
+it) and the new one put in its place. The new program is started outside the
+launcher's job object with `-restart-after <pid>`; it waits for the old
+launcher to exit (which releases the window lock), opens its own window and
+removes `MultiEQ.exe.old`. The old window is told to close. If the new
+program cannot be started, the old one is put back.
 
 ## Building the client add-on
 

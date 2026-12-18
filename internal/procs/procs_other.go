@@ -5,6 +5,7 @@ package procs
 import (
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 // Init does nothing outside Windows.
@@ -37,3 +38,26 @@ func Focus(int) bool { return false }
 
 // Drives lists the file system roots.
 func Drives() []string { return []string{"/"} }
+
+// StartDetached starts a program that outlives the launcher.
+func StartDetached(path string, args ...string) error {
+	cmd := exec.Command(path, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// WaitExit waits up to timeout for a process to end; true if it has.
+func WaitExit(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := syscall.Kill(pid, 0); err != nil {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

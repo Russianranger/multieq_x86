@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/launch/launchtest"
+	"github.com/Russianranger/multieq_x86/internal/pack"
 	"github.com/Russianranger/multieq_x86/internal/spellbook"
 	"github.com/Russianranger/multieq_x86/internal/spellbook/spellbooktest"
 	"github.com/Russianranger/multieq_x86/internal/state"
@@ -100,6 +101,9 @@ func TestLaunchServerOnlyThenUpdate(t *testing.T) {
 	l2.StopServer(context.Background())
 
 	// A newer pack replaces the files, takes a backup and keeps the database.
+	// Only the server programs changed: the other zips hold the same files
+	// and are not downloaded again. Old downloads are cleared away.
+	os.WriteFile(filepath.Join(data, "cache", "maps-v0.zip"), make([]byte, 2<<20), 0o644)
 	ui3 := &launchtest.RecUI{}
 	l3 := newLauncher(t, launchtest.MakePack(t, fake, "v2"), data, ui3)
 	l3.Settings = l.Settings
@@ -109,6 +113,17 @@ func TestLaunchServerOnlyThenUpdate(t *testing.T) {
 	out = ui3.Joined()
 	if !strings.Contains(out, "Backing up the game database") || strings.Contains(out, "Loading the world database") {
 		t.Fatalf("update did not back up or re-imported:\n%s", out)
+	}
+	if strings.Count(out, "Downloading") != 1 || !strings.Contains(out, "Downloading the server programs") ||
+		!strings.Contains(out, "Unchanged in v2, so not downloaded again: MariaDB (the database), Perl (for quests), the quests, the zone maps") ||
+		!strings.Contains(out, "Removed 2 MB of downloads") {
+		t.Fatalf("update downloaded more than the changed server programs:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(data, "cache", "maps-v0.zip")); err == nil {
+		t.Fatal("an old download was left in the cache")
+	}
+	if in, _ := state.LoadInstalled(l.Paths.InstalledFile()); in.Components[pack.CompMaps].Version != "v2" || in.Components[pack.CompServer].Version != "v2" {
+		t.Fatalf("installed records after the update: %+v", in.Components)
 	}
 	backups, _ := filepath.Glob(filepath.Join(data, "backups", "release_peq-*-before-v2.sql.gz"))
 	if len(backups) != 1 {

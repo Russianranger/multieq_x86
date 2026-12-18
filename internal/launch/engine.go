@@ -139,6 +139,12 @@ func (l *Launcher) progress(done, total int64) { l.UI.Progress(done, total) }
 // Logf writes a line to the launcher log and the window.
 func (l *Launcher) Logf(format string, a ...any) { l.logf(format, a...) }
 
+// Status shows the current step of a task (and logs it).
+func (l *Launcher) Status(s string) { l.status(s) }
+
+// Progress shows a task's progress; total 0 means unknown.
+func (l *Launcher) Progress(done, total int64) { l.progress(done, total) }
+
 func (l *Launcher) logf(format string, a ...any) {
 	line := fmt.Sprintf(format, a...)
 	l.UI.Log(line)

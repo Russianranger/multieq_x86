@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -371,4 +372,39 @@ func Drives() []string {
 		}
 	}
 	return out
+}
+
+// StartDetached starts a program that keeps running when the launcher exits
+// (the updated launcher taking over): outside the launcher's job, or, where
+// an outer job forbids breaking away, inside it after the job stops killing
+// its processes when the launcher exits. The server programs are stopped
+// before an update, so nothing else depends on that.
+func StartDetached(path string, args ...string) error {
+	cmd := exec.Command(path, args...)
+	cmd.SysProcAttr = sysProcAttr(true)
+	err := cmd.Start()
+	if err != nil && jobSelf {
+		var info jobExtendedLimits
+		info.BasicLimitInformation.LimitFlags = jobObjectLimitBreakawayOK
+		procSetInformationJobObject.Call(uintptr(job), jobObjectExtendedLimitInformationClass,
+			uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info))
+		cmd = exec.Command(path, args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+		err = cmd.Start()
+	}
+	if err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// WaitExit waits up to timeout for a process to end; true if it has.
+func WaitExit(pid int, timeout time.Duration) bool {
+	h, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return true // gone already (or never existed)
+	}
+	defer syscall.CloseHandle(h)
+	ev, _ := syscall.WaitForSingleObject(h, uint32(timeout/time.Millisecond))
+	return ev == syscall.WAIT_OBJECT_0
 }

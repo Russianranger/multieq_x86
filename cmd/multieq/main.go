@@ -8,6 +8,10 @@
 //	MultiEQ.exe              open the launcher
 //	MultiEQ.exe -selftest    check that the window works (CI); writes
 //	                         MultiEQ-selftest.txt in the temp folder
+//	MultiEQ.exe -version     print the version (the updater checks a download with it)
+//
+// After an update the old launcher starts the new MultiEQ.exe with
+// -restart-after <pid>: it waits for the old one to exit, then starts as usual.
 package main
 
 import (
@@ -19,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +31,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/buildinfo"
 	"github.com/Russianranger/multieq_x86/internal/desktop"
 	"github.com/Russianranger/multieq_x86/internal/procs"
+	"github.com/Russianranger/multieq_x86/internal/selfupdate"
 	"github.com/Russianranger/multieq_x86/internal/web"
 )
 
@@ -33,6 +39,17 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "-selftest" {
 		selfTest()
 		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "-version" {
+		fmt.Println(buildinfo.Version)
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "-restart-after" {
+		// The launcher that installed this update is closing; take over once
+		// it has gone (it holds the window lock until then).
+		if pid, err := strconv.Atoi(os.Args[2]); err == nil {
+			procs.WaitExit(pid, time.Minute)
+		}
 	}
 	if err := run(); err != nil {
 		desktop.Alert("MultiEQ", err.Error())
@@ -77,6 +94,11 @@ func run() error {
 
 	s := web.New(l, web.Info{Version: buildinfo.Version, Root: in.Root, World: in.World, Portable: in.Portable}, web.NewToken())
 	s.Open = desktop.OpenFolder
+	s.Updater = app.Updater(l.Settings)
+	s.Relaunch = func(exe string) error { return procs.StartDetached(exe, "-restart-after", strconv.Itoa(os.Getpid())) }
+	if s.Updater.Exe != "" {
+		go selfupdate.Cleanup(s.Updater.Exe, 2*time.Minute) // what the last update left behind
+	}
 	l.Logf("MultiEQ %s · %s", buildinfo.Version, in.World)
 	for _, n := range in.Notes {
 		l.Logf("%s", n)
@@ -99,13 +121,18 @@ func run() error {
 	}
 
 	// Look for a newer server pack once, for the Play page; starting the
-	// server installs it.
+	// server installs it. And for a newer MultiEQ.
 	go s.L.CheckForUpdate(context.Background())
+	go s.CheckAppUpdate(context.Background())
 
 	watch(s, browser)
 
-	// Closing: the window is gone and nobody is playing.
+	// Closing: the window is gone and nobody is playing, or an update
+	// handed over to the new MultiEQ.exe.
 	desktop.RemoveRunFile(runFile, os.Getpid())
+	if s.Restarting() {
+		time.Sleep(2 * time.Second) // let the window show that it is restarting
+	}
 	s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -127,6 +154,9 @@ func watch(s *web.Server, browser string) {
 	fallback := false
 	for {
 		time.Sleep(time.Second)
+		if s.Restarting() {
+			return
+		}
 		open, emptySince, ever := s.Windows()
 		if open > 0 {
 			continue

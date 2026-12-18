@@ -187,7 +187,7 @@ const headlines = {
   play: ['Your next adventure.', 'Check your world, finish setup and return to the game.'],
   setup: ['Set up your world', 'Every step Play does, one at a time.'],
   server: ['Server', 'Start, stop and connect to the Triptych server.'],
-  updates: ['Updates & builds', 'Keep the server files current.'],
+  updates: ['Updates & builds', 'Keep the server and MultiEQ up to date.'],
   files: ['Backups & files', 'Your world, its database and its backups, in one folder.'],
   gameplay: ['Gameplay rules', 'Tune experience, level caps, bots and more.'],
   players: ['Players', 'Accounts, characters and game masters.'],
@@ -252,6 +252,7 @@ function applyState(st) {
   renderClient(s);
   renderFixes(s);
   renderAddon();
+  renderApp(st);
   set('free', s.freeBytes ? bytes(s.freeBytes) : '—');
   set('footer-version', 'MultiEQ ' + st.info.version + (st.info.portable ? ' · portable' : ''));
   set('footer-path', st.info.world);
@@ -815,6 +816,53 @@ async function showRows() {
 $('page-prev').addEventListener('click', () => { pager.offset = Math.max(0, pager.offset - 100); showRows(); });
 $('page-next').addEventListener('click', () => { pager.offset += 100; showRows(); });
 
+// ---- Manage → Updates: MultiEQ itself --------------------------------------------------
+function renderApp(st) {
+  const a = st.app || {};
+  const tag = $('app-tag');
+  if (!a.supported) { tag.textContent = 'Update by hand'; tag.className = 'tag'; }
+  else if (a.error) { tag.textContent = 'Check failed'; tag.className = 'tag bad'; }
+  else if (a.newer) { tag.textContent = 'Update available'; tag.className = 'tag warn'; }
+  else if (real(a.checkedAt)) { tag.textContent = 'Up to date'; tag.className = 'tag done'; }
+  else { tag.textContent = 'Not checked'; tag.className = 'tag'; }
+  const notes = a.notesUrl ? el('a', {href: a.notesUrl, target: '_blank', rel: 'noopener', text: 'what\'s new'}) : null;
+  facts('app-facts', [
+    ['This version', a.current],
+    ['Newest', a.available ? el('span', {}, a.available + (a.size ? ' (' + bytes(a.size) + ')' : '') + (notes ? ' · ' : ''), notes) : ''],
+    ['Checked', real(a.checkedAt) ? when(a.checkedAt) : ''],
+    ['Problem', a.error ? sentence(a.error) : ''],
+  ]);
+  const can = !!(a.newer && a.supported);
+  show('app-install', can);
+  $('app-install').disabled = busy;
+  if (!a.supported) set('app-note', 'This copy of MultiEQ cannot replace itself (it is not the Windows program). Download the newest MultiEQ.exe from the release page instead.');
+  show('app-update', can);
+  if (can) {
+    set('app-update-text', 'MultiEQ ' + a.available + ' is available (you have ' + a.current + ').');
+    $('app-update-notes').href = a.notesUrl || '#';
+    show('app-update-notes', !!a.notesUrl);
+  }
+  $('app-update-install').disabled = busy;
+}
+async function updateApp() {
+  const a = (S && S.app) || {};
+  if (S && S.snapshot.client.running > 0) { notice('Close EverQuest first: MultiEQ restarts to finish the update.', true); return; }
+  const running = S && S.snapshot.server.state !== 'stopped';
+  task('/api/app/update', {}, ['Update MultiEQ to ' + a.available + '?',
+    'MultiEQ downloads the new version from GitHub, checks it and restarts in a new window.' + (running ? ' The server stops first.' : '') + ' Your world, settings and backups are not touched.',
+    'Update and restart']);
+}
+$('app-install').addEventListener('click', updateApp);
+$('app-update-install').addEventListener('click', updateApp);
+$('app-check').addEventListener('click', async () => {
+  $('app-check').disabled = true;
+  try {
+    const a = await post('/api/app/check');
+    notice(a.error ? sentence(a.error) : a.newer ? 'MultiEQ ' + a.available + ' is available.' : 'MultiEQ ' + a.current + ' is the newest version.', !!a.error);
+  } catch (e) { fail(e); }
+  $('app-check').disabled = false;
+});
+
 // ---- Customize → Client add-on ---------------------------------------------------------
 const addon = {view: null, edits: new Map(), loading: false};
 const switches = n => n === 1 ? '1 switch' : n + ' switches';
@@ -1111,6 +1159,7 @@ $('welcome-start').addEventListener('click', () => { leaveWelcome(); go('play');
 // ---- events from the launcher ------------------------------------------------------------------------------------------
 let es = null;
 let lastResult = 0;
+let restarting = false;
 function connect() {
   es = new EventSource('/api/events?t=' + encodeURIComponent(token));
   es.addEventListener('state', e => {
@@ -1134,6 +1183,17 @@ function connect() {
     renderActivity(S.activity);
   });
   es.addEventListener('log', e => addLog(JSON.parse(e.data)));
+  es.addEventListener('restart', e => {
+    // An update started the new MultiEQ, which opens its own window.
+    const r = JSON.parse(e.data);
+    restarting = true;
+    set('restarting-text', 'MultiEQ ' + r.version + ' opens in a new window in a moment; this one closes by itself.');
+    show('restarting', true);
+    setTimeout(() => {
+      try { window.close(); } catch {}
+      set('restarting-text', 'MultiEQ ' + r.version + ' opened in a new window; you can close this one.');
+    }, 3000);
+  });
   es.addEventListener('result', e => {
     const r = JSON.parse(e.data);
     if (r.seq <= lastResult) return;
@@ -1143,6 +1203,7 @@ function connect() {
     if (body.dataset.scene === 'addon') loadAddon();
   });
   es.onerror = () => {
+    if (restarting) { es.close(); return; } // the old launcher is gone; the new one has its own window
     if (es.readyState === EventSource.CLOSED) { show('offline', true); setTimeout(connect, 3000); }
     else show('offline', true);
   };

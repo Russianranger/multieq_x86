@@ -79,6 +79,7 @@
  <strong>MultiEQ is not answering.</strong>
  <span id="offline-text">It may have been closed. Open MultiEQ again to continue; this window reconnects by itself.</span>
 </div>
+<div id="restarting" class="pending" role="status" hidden><strong>MultiEQ is updating.</strong> <span id="restarting-text"></span></div>
 
 <section id="welcome" hidden aria-labelledby="welcome-title">
  <div class="welcome-intro">
@@ -113,6 +114,7 @@
 
 <!-- Play -->
 <section id="play" class="tab active" aria-label="Play">
+ <div id="app-update" class="pending" hidden><span id="app-update-text"></span> <button type="button" class="secondary" id="app-update-install">Update and restart</button> <a id="app-update-notes" target="_blank" rel="noopener">What's new</a></div>
  <div class="guided-play">
   <div class="readiness-hero">
    <p class="eyebrow" id="play-world">TRASC CUSTOM · TRIPTYCH</p>
@@ -196,6 +198,13 @@
    <small>Installing stops the server, backs up the database, updates the files and starts the server again if it was running. Saved gameplay rules are kept.</small>
   </article>
  </div>
+ <div class="section-title"><h2>MultiEQ</h2><span>LAUNCHER</span></div>
+ <article class="card">
+  <div class="card-heading"><h3>This launcher</h3><span class="tag" id="app-tag">Not checked</span></div>
+  <dl class="facts" id="app-facts"></dl>
+  <div class="buttons"><button type="button" class="secondary" id="app-check">Check for a new MultiEQ</button><button type="button" id="app-install" hidden>Update and restart</button></div>
+  <small id="app-note">Updating downloads the new MultiEQ.exe from GitHub, checks it, puts it in place of this one and restarts the launcher in a new window. The server stops first if it is running; your world, settings and backups are not touched.</small>
+ </article>
 </section>
 
 <!-- Manage → Backups & files -->

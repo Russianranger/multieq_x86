@@ -34,6 +34,15 @@ the server stays up and MultiEQ can be opened again at any time.
 Windows Firewall may ask whether the server programs may use the network.
 For playing on this PC either answer works.
 
+### Updates
+
+**Play** installs a newer server by itself; only what changed is downloaded
+(usually the server programs, about 20 MB; the 1 GB of zone maps only when
+the maps change). When a new MultiEQ is published, the Play page offers
+**Update and restart**: MultiEQ downloads the new `MultiEQ.exe`, checks it,
+puts it in place of the old one and opens again. The same is under
+**Manage → Updates & builds**, with **Check for a new MultiEQ**.
+
 ### The window
 
 | Area | What is there |

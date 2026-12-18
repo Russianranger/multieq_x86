@@ -77,13 +77,16 @@ type ZipEntry struct {
 }
 
 // WriteZip writes a zip file.
-func WriteZip(t *testing.T, path string, entries []ZipEntry) {
+func WriteZip(t *testing.T, path string, entries []ZipEntry, comment ...string) {
 	t.Helper()
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	zw := zip.NewWriter(f)
+	if len(comment) > 0 {
+		zw.SetComment(comment[0]) // makes the zip's bytes differ, not its files
+	}
 	for _, e := range entries {
 		h := &zip.FileHeader{Name: e.Name, Method: zip.Deflate}
 		mode := os.FileMode(0o644)
@@ -127,7 +130,8 @@ func MakePack(t *testing.T, fake string, version string, createdAt ...string) st
 			exe("shared_memory.exe"), exe("export_client_files.exe"),
 			{Name: "eqemu_config.json.example", Body: read(filepath.Join(here(), "..", "..", "eqemu", "testdata", "eqemu_config.json.example"))},
 			{Name: "login.json.example", Body: read(filepath.Join(here(), "..", "..", "eqemu", "testdata", "login.json.example"))},
-			{Name: "patch_RoF2.conf", Body: []byte("OP_x=0x1")}},
+			{Name: "patch_RoF2.conf", Body: []byte("OP_x=0x1")},
+			{Name: "VERSION.txt", Body: []byte(version)}}, // the server programs change with every pack
 		pack.CompMaps:   {{Name: "maps/base/qeynos.map", Body: []byte("map")}},
 		pack.CompQuests: {{Name: "quests/global/global_player.pl", Body: []byte("sub EVENT_SAY {}")}},
 		pack.CompClient: {{Name: "dinput8.dll", Body: []byte("dll")}, {Name: "uifiles/default/NMS_Wnd.xml", Body: []byte("<x/>")}},
@@ -145,11 +149,15 @@ func MakePack(t *testing.T, fake string, version string, createdAt ...string) st
 	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompDatabase, pack.CompAddonSource} {
 		file := id + "-" + version + ".zip"
 		p := filepath.Join(dir, file)
-		WriteZip(t, p, zips[id])
+		WriteZip(t, p, zips[id], "pack "+version) // every pack's zips differ, like real ones
 		data := read(p)
 		sum := sha256.Sum256(data)
+		content, err := pack.ContentHash(p)
+		if err != nil {
+			t.Fatal(err)
+		}
 		m.Components = append(m.Components, pack.Component{ID: id, File: file, Version: version, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)),
-			Optional: id == pack.CompAddonSource})
+			ContentSHA256: content, Optional: id == pack.CompAddonSource})
 	}
 	data, err := m.Marshal()
 	if err != nil {

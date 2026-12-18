@@ -72,6 +72,10 @@ type Component struct {
 	SHA256   string `json:"sha256"`
 	Size     int64  `json:"size"`
 	Optional bool   `json:"optional,omitempty"`
+	// ContentSHA256 is ContentHash of the zip: the same for every pack whose
+	// zip holds the same files, so an unchanged component is not downloaded
+	// again. Packs from before it was added do not have it.
+	ContentSHA256 string `json:"contentSha256,omitempty"`
 }
 
 var (
@@ -138,6 +142,9 @@ func (m *Manifest) Validate() error {
 		}
 		if !sha256Re.MatchString(c.SHA256) {
 			problems = append(problems, fmt.Sprintf("component %q has no valid sha256", c.ID))
+		}
+		if c.ContentSHA256 != "" && !sha256Re.MatchString(c.ContentSHA256) {
+			problems = append(problems, fmt.Sprintf("component %q has an invalid contentSha256", c.ID))
 		}
 		if c.Size <= 0 {
 			problems = append(problems, fmt.Sprintf("component %q has no size", c.ID))

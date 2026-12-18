@@ -154,7 +154,12 @@ jobs:
 
           Windows may warn that the program is from an unknown publisher, because it is not code-signed. Choose *More info*, then *Run anyway*.
 
+          Already have MultiEQ? It finds this version by itself: **Update and restart** on the Play page (or under Manage, Updates & builds) downloads it, checks it and restarts the launcher.
+
           \`multieqctl.exe\` is the console version, for troubleshooting.
           EOF
-          gh release create "$GITHUB_REF_NAME" bin/MultiEQ.exe bin/multieqctl.exe \
+          # The launcher's updater checks MultiEQ.exe against GitHub's SHA-256
+          # of the file, or this file where GitHub gives none.
+          (cd bin && sha256sum MultiEQ.exe > MultiEQ.exe.sha256 && cat MultiEQ.exe.sha256)
+          gh release create "$GITHUB_REF_NAME" bin/MultiEQ.exe bin/MultiEQ.exe.sha256 bin/multieqctl.exe \
             --repo "$GITHUB_REPOSITORY" --title "MultiEQ launcher $ver" --notes-file notes.md --latest

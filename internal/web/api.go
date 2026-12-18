@@ -144,6 +144,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return msg + ". It goes into the game folder at the next Play.", nil
 	})
 	task("/api/addon/server", "Use the server's add-on", none(s.L.UseServerAddon, "The game folder has the server's client add-on again."))
+	task("/api/app/update", "Update MultiEQ", func(ctx context.Context, _ []byte) (string, error) { return s.updateApp(ctx) })
 
 	// Quick calls answer directly.
 	mux.HandleFunc("POST /api/client/stop", func(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +171,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		s.markDirty()
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/app/check", func(w http.ResponseWriter, r *http.Request) {
+		if s.Updater == nil {
+			writeError(w, http.StatusNotImplemented, errors.New("this copy of MultiEQ cannot update itself"))
+			return
+		}
+		writeJSON(w, http.StatusOK, s.CheckAppUpdate(r.Context()))
 	})
 	mux.HandleFunc("POST /api/update/check", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.L.CheckForUpdate(r.Context()))

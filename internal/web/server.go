@@ -15,13 +15,16 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/launch"
+	"github.com/Russianranger/multieq_x86/internal/selfupdate"
 )
 
 //go:embed ui
@@ -54,6 +57,11 @@ type Server struct {
 	Open func(path string) error
 	// SelfTest receives the window's report in MultiEQ.exe -selftest.
 	SelfTest func(SelfTestReport)
+	// Updater updates MultiEQ.exe itself; nil where that is not possible.
+	Updater *selfupdate.Updater
+	// Relaunch starts the updated MultiEQ.exe, which takes over once this
+	// launcher has exited.
+	Relaunch func(exe string) error
 
 	assets fs.FS
 	files  http.Handler
@@ -73,6 +81,7 @@ type Server struct {
 	actDirty bool
 	quit     chan struct{}
 	closed   bool
+	restart  bool // updated: this launcher is handing over to the new one
 }
 
 type client struct {
@@ -367,15 +376,95 @@ type State struct {
 	Result   *Result         `json:"result,omitempty"`
 	LogSeq   int64           `json:"logSeq"`
 	Now      time.Time       `json:"now"`
+	App      selfupdate.Info `json:"app"` // launcher updates
 }
 
 func (s *Server) state() State {
 	snap := s.L.Snapshot()
 	act := s.activityView()
+	app := selfupdate.Info{Current: s.Info.Version}
+	if s.Updater != nil {
+		app = s.Updater.Last()
+		app.Supported = app.Supported && s.Relaunch != nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snap.Busy = act.Busy
-	return State{Info: s.Info, Snapshot: snap, Activity: act, Result: s.result, LogSeq: s.logSeq, Now: time.Now()}
+	return State{Info: s.Info, Snapshot: snap, Activity: act, Result: s.result, LogSeq: s.logSeq, Now: time.Now(), App: app}
+}
+
+// CheckAppUpdate looks for a newer MultiEQ release, for the window.
+func (s *Server) CheckAppUpdate(ctx context.Context) selfupdate.Info {
+	if s.Updater == nil {
+		return selfupdate.Info{Current: s.Info.Version}
+	}
+	info := s.Updater.Check(ctx)
+	s.markDirty()
+	return info
+}
+
+// Restarting reports that an update has started the new launcher, so this
+// one should exit.
+func (s *Server) Restarting() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.restart
+}
+
+// updateApp installs the newest MultiEQ release and hands over to it: the
+// download is checked first, then the server (if running) is stopped, the
+// program swapped and the new one started.
+func (s *Server) updateApp(ctx context.Context) (string, error) {
+	u := s.Updater
+	if u == nil || u.Exe == "" || s.Relaunch == nil {
+		return "", errors.New("this copy of MultiEQ cannot update itself; download the new version from GitHub")
+	}
+	if s.L.GamesRunning() > 0 {
+		return "", errors.New("close EverQuest first: MultiEQ restarts to finish the update")
+	}
+	info := s.CheckAppUpdate(ctx)
+	if info.Error != "" {
+		return "", errors.New(info.Error)
+	}
+	if !info.Newer {
+		return fmt.Sprintf("MultiEQ %s is the newest version.", info.Current), nil
+	}
+	err := s.L.Do(ctx, "Updating MultiEQ", func(ctx context.Context) error {
+		s.L.Status(fmt.Sprintf("Downloading MultiEQ %s", info.Available))
+		path, err := u.Prepare(ctx, s.L.Progress)
+		if err != nil {
+			return err
+		}
+		if s.L.GamesRunning() > 0 {
+			os.Remove(path)
+			return errors.New("close EverQuest first: MultiEQ restarts to finish the update")
+		}
+		if s.L.ServersRunning() {
+			s.L.Logf("Stopping the server for the update.")
+			s.L.StopServers(ctx)
+		}
+		s.L.Status("Replacing MultiEQ.exe")
+		undo, err := u.Swap(path)
+		if err != nil {
+			return err
+		}
+		if err := s.Relaunch(u.Exe); err != nil {
+			if uerr := undo(); uerr != nil {
+				return fmt.Errorf("the new MultiEQ could not be started (%v), and the old one could not be put back (%v): rename %s.old to %s", err, uerr, u.Exe, filepath.Base(u.Exe))
+			}
+			return fmt.Errorf("the new MultiEQ could not be started (%v); the old one was put back", err)
+		}
+		s.L.Logf("Updated MultiEQ from %s to %s; the new version is starting.", info.Current, info.Available)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	s.broadcast("restart", map[string]string{"version": info.Available})
+	s.mu.Lock()
+	s.restart = true
+	s.mu.Unlock()
+	return fmt.Sprintf("MultiEQ %s is installed and opens in a new window.", info.Available), nil
 }
 
 // activityView is the running task as the window shows it. Cancel is offered

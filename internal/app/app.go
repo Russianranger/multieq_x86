@@ -31,6 +31,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/ghrel"
 	"github.com/Russianranger/multieq_x86/internal/launch"
 	"github.com/Russianranger/multieq_x86/internal/procs"
+	"github.com/Russianranger/multieq_x86/internal/selfupdate"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
@@ -316,6 +317,26 @@ func Load(o Options) (*launch.Launcher, *Install, error) {
 
 // GitHub returns the default pack source: the newest server pack published in
 // the settings' release repository.
+// Updater updates MultiEQ.exe from the launcher releases in the release
+// repository. Only the Windows program can replace itself.
+func Updater(s *state.Settings) *selfupdate.Updater {
+	exe := ""
+	if runtime.GOOS == "windows" {
+		if p, err := os.Executable(); err == nil {
+			exe = p
+		}
+	}
+	api := &http.Client{Timeout: 30 * time.Second}
+	return &selfupdate.Updater{
+		Repo:     func() string { return strings.TrimSpace(s.ReleaseRepo) },
+		Current:  buildinfo.Version,
+		Exe:      exe,
+		Releases: &ghrel.Client{HTTP: api, UserAgent: buildinfo.UserAgent()},
+		Download: &fetch.Downloader{HTTP: &http.Client{}, UserAgent: buildinfo.UserAgent()},
+		HTTP:     api,
+	}
+}
+
 func GitHub(s *state.Settings) *launch.GitHubSource {
 	httpc := &http.Client{Timeout: 0} // downloads can take a long time; contexts bound them
 	api := &http.Client{Timeout: 30 * time.Second}

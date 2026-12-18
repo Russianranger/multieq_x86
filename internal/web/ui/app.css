@@ -111,6 +111,7 @@ input::placeholder,textarea::placeholder{color:#8f9583}
 .offline{display:flex;flex-direction:column;gap:4px;padding:14px 18px;margin:12px 0;border:1px solid #84554e;border-radius:8px;background:#3b2522f2;font:14px/1.5 system-ui,sans-serif}
 .pending{padding:12px 16px;margin:0 0 16px;border:1px solid #9b7f45;border-radius:8px;background:#3a3221e6;font:14px/1.5 system-ui,sans-serif;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .pending button{min-height:34px;padding:6px 12px}
+.pending a{color:#ffe2a6}
 
 /* Navigation */
 nav.primary-nav,nav.secondary-nav{background:#0c1c19dc;border:1px solid #736444;border-radius:5px}

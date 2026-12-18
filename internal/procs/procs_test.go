@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,6 +24,12 @@ func TestMain(m *testing.M) {
 		os.Exit(3)
 	case "sleep":
 		time.Sleep(time.Minute)
+		os.Exit(0)
+	case "brief":
+		time.Sleep(300 * time.Millisecond)
+		os.Exit(0)
+	case "marker":
+		os.WriteFile(os.Getenv("PROCS_MARKER"), []byte("started"), 0o644)
 		os.Exit(0)
 	case "listen":
 		l, err := net.Listen("tcp", "127.0.0.1:"+os.Getenv("PROCS_PORT"))
@@ -126,5 +133,41 @@ func TestWaitTCP(t *testing.T) {
 func TestStripANSI(t *testing.T) {
 	if got := StripANSI("\x1b[1;31mError\x1b[0m: \x1b[?25lx"); got != "Error: x" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestWaitExit(t *testing.T) {
+	spec := helper(t, "brief")
+	cmd := exec.Command(spec.Path)
+	cmd.Env = spec.Env
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if WaitExit(cmd.Process.Pid, 50*time.Millisecond) {
+		t.Fatal("reported gone while it runs")
+	}
+	go cmd.Wait() // reaps it where an exited child lingers until then
+	if !WaitExit(cmd.Process.Pid, 10*time.Second) {
+		t.Fatal("did not notice that it ended")
+	}
+}
+
+func TestStartDetached(t *testing.T) {
+	Init()
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("PROCS_HELPER", "marker")
+	t.Setenv("PROCS_MARKER", marker)
+	if err := StartDetached(os.Args[0]); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the detached program did not start")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

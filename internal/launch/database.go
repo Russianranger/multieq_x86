@@ -281,11 +281,15 @@ func (l *Launcher) prepareWorldDatabase(ctx context.Context, m *pack.Manifest) (
 		c, _ := m.Component(pack.CompDatabase)
 		l.installed.DatabaseImported = true
 		l.installed.DatabaseImportedFrom = c.Version
-		l.installed.Components[pack.CompDatabase] = state.InstalledComponent{SHA256: c.SHA256, Version: c.Version, InstalledAt: time.Now().UTC()}
+		l.installed.Components[pack.CompDatabase] = state.InstalledComponent{SHA256: c.SHA256, ContentSHA256: c.ContentSHA256, Version: c.Version, InstalledAt: time.Now().UTC()}
 		fresh = true
 	}
 	if err := l.saveInstalled(); err != nil {
 		return false, err
+	}
+	if fresh {
+		l.dbZip = ""
+		l.pruneCache(m) // the database download is no longer needed
 	}
 	if err := db.EnsureUser(ctx, "eqemu", l.Settings.Secrets.DBPassword); err != nil {
 		return false, fmt.Errorf("could not set up the server's database account: %w", err)

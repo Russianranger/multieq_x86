@@ -96,12 +96,17 @@ func buildManifest(dir, version, channel, name string, src pack.Source, versions
 		if err != nil {
 			return nil, err
 		}
+		content, err := pack.ContentHash(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
 		v := versions[id]
 		if v == "" {
 			v = version
 		}
 		m.Components = append(m.Components, pack.Component{
-			ID: id, File: e.Name(), Version: v, SHA256: sum, Size: size, Optional: id == pack.CompSymbols || id == pack.CompAddonSource,
+			ID: id, File: e.Name(), Version: v, SHA256: sum, Size: size, ContentSHA256: content,
+			Optional: id == pack.CompSymbols || id == pack.CompAddonSource,
 		})
 	}
 	order := map[string]int{}

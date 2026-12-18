@@ -2,8 +2,10 @@ package web
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net"
@@ -18,8 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Russianranger/multieq_x86/internal/fetch"
+	"github.com/Russianranger/multieq_x86/internal/ghrel"
 	"github.com/Russianranger/multieq_x86/internal/launch"
 	"github.com/Russianranger/multieq_x86/internal/launch/launchtest"
+	"github.com/Russianranger/multieq_x86/internal/selfupdate"
+	"github.com/Russianranger/multieq_x86/internal/selfupdate/selfupdatetest"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
@@ -428,5 +434,81 @@ func TestAddonThroughTheAPI(t *testing.T) {
 	call(t, ts, s, "GET", "/api/addon", nil, &v)
 	if v.Build == nil || !v.Use || len(v.Build.Changed) != 1 || v.Build.Changed[0] != "isMapWindowDisabled" {
 		t.Fatalf("after build: %+v", v)
+	}
+}
+
+// TestLauncherUpdateThroughTheAPI checks for a new MultiEQ, installs it and
+// hands over: the program is swapped, the new one started and the window
+// told to close. When the new one cannot start, the old one is put back.
+func TestLauncherUpdateThroughTheAPI(t *testing.T) {
+	exe := selfupdatetest.Program()
+	api := selfupdatetest.GitHub(t, "launcher-v0.3.0", exe)
+	l := plainLauncher(t)
+	s, ts := newTestServer(t, l)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "MultiEQ.exe")
+	os.WriteFile(path, []byte("old program"), 0o755)
+	s.Updater = &selfupdate.Updater{Repo: func() string { return "o/r" }, Current: "0.2.0", Exe: path,
+		Releases: &ghrel.Client{BaseURL: api}, Download: &fetch.Downloader{Retries: 1},
+		Version: func(context.Context, string) (string, error) { return "0.3.0", nil }}
+	var started []string
+	relaunchErr := errors.New("blocked")
+	s.Relaunch = func(exe string) error {
+		started = append(started, exe)
+		return relaunchErr
+	}
+	wait := func() *Result {
+		t.Helper()
+		deadline := time.Now().Add(time.Minute)
+		for time.Now().Before(deadline) {
+			var cur State
+			call(t, ts, s, "GET", "/api/state", nil, &cur)
+			if !cur.Activity.Busy && cur.Result != nil && cur.Result.Title == "Update MultiEQ" {
+				return cur.Result
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("the update did not finish")
+		return nil
+	}
+
+	var st State
+	call(t, ts, s, "GET", "/api/state", nil, &st)
+	if st.App.Current != "0.2.0" || st.App.Available != "" || !st.App.Supported {
+		t.Fatalf("before a check: %+v", st.App)
+	}
+	var info selfupdate.Info
+	if code := call(t, ts, s, "POST", "/api/app/check", map[string]any{}, &info); code != 200 || !info.Newer || info.Available != "0.3.0" {
+		t.Fatalf("check: %d %+v", code, info)
+	}
+
+	// The new program cannot be started: the old one comes back.
+	call(t, ts, s, "POST", "/api/app/update", map[string]any{}, nil)
+	if r := wait(); r.OK || !strings.Contains(r.Message, "old one was put back") {
+		t.Fatalf("failed start: %+v", r)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "old program" || s.Restarting() {
+		t.Fatal("the old program was not put back")
+	}
+
+	// Now it starts: swapped, started, and this launcher hands over.
+	relaunchErr = nil
+	call(t, ts, s, "POST", "/api/app/update", map[string]any{}, nil)
+	r := wait()
+	if !r.OK || !strings.Contains(r.Message, "MultiEQ 0.3.0 is installed") {
+		t.Fatalf("update: %+v", r)
+	}
+	if b, _ := os.ReadFile(path); !bytes.Equal(b, exe) || len(started) != 2 || started[1] != path || !s.Restarting() {
+		t.Fatalf("after the update: started %v, restarting %v", started, s.Restarting())
+	}
+	if b, _ := os.ReadFile(path + ".old"); string(b) != "old program" {
+		t.Fatal("the old program was not kept for the new one to remove")
+	}
+
+	// A copy without an updater says so.
+	s.Updater = nil
+	var bad map[string]string
+	if code := call(t, ts, s, "POST", "/api/app/check", map[string]any{}, &bad); code != http.StatusNotImplemented {
+		t.Fatalf("check without an updater: %d", code)
 	}
 }

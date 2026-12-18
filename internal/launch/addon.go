@@ -215,7 +215,7 @@ func (l *Launcher) addonSourceReady(c pack.Component) bool {
 		return false
 	}
 	have, ok := in.Components[pack.CompAddonSource]
-	if !ok || !strings.EqualFold(have.SHA256, c.SHA256) {
+	if !ok || !sameFiles(have, c) {
 		return false
 	}
 	_, err = addonRoot(l.Paths.AddonSource())
@@ -318,7 +318,10 @@ func (l *Launcher) ensureAddonSource(ctx context.Context) (addonSource, error) {
 	if err != nil {
 		return src, fmt.Errorf("installing the add-on source: %w", err)
 	}
-	l.installed.Components[c.ID] = state.InstalledComponent{SHA256: c.SHA256, Version: c.Version, InstalledAt: time.Now().UTC(), Entries: entries}
+	l.installed.Components[c.ID] = state.InstalledComponent{SHA256: c.SHA256, ContentSHA256: c.ContentSHA256, Version: c.Version, InstalledAt: time.Now().UTC(), Entries: entries}
+	if rel, err := filepath.Rel(l.Paths.Cache(), path); err == nil && !strings.HasPrefix(rel, "..") {
+		os.Remove(path) // the download is no longer needed; a pack folder's own file is left alone
+	}
 	if err := l.saveInstalled(); err != nil {
 		return src, err
 	}

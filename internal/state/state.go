@@ -67,9 +67,10 @@ type Installed struct {
 
 // InstalledComponent is one extracted pack component.
 type InstalledComponent struct {
-	SHA256      string    `json:"sha256"`
-	Version     string    `json:"version"`
-	InstalledAt time.Time `json:"installedAt"`
+	SHA256        string    `json:"sha256"`
+	ContentSHA256 string    `json:"contentSha256,omitempty"` // see pack.Component
+	Version       string    `json:"version"`
+	InstalledAt   time.Time `json:"installedAt"`
 	// Entries are the top-level files and folders the component put in its
 	// target folder, so an update can remove the ones a newer pack dropped.
 	Entries []string `json:"entries,omitempty"`

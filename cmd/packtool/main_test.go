@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"debug/pe"
 	"os"
 	"os/exec"
@@ -13,6 +14,24 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/rules"
 )
 
+func writeTestZip(t *testing.T, path, body string, comment ...string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	if len(comment) > 0 {
+		zw.SetComment(comment[0])
+	}
+	w, _ := zw.Create("file.txt")
+	w.Write([]byte(body))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+}
+
 func TestBuildManifestAndVerify(t *testing.T) {
 	dir := t.TempDir()
 	files := []string{
@@ -20,9 +39,11 @@ func TestBuildManifestAndVerify(t *testing.T) {
 		"mariadb-12.3.3.zip", "release-peq-2026-12-01.zip", "symbols-v1.zip", "notes.txt",
 	}
 	for _, f := range files {
-		if err := os.WriteFile(filepath.Join(dir, f), []byte("data of "+f), 0o644); err != nil {
-			t.Fatal(err)
+		if filepath.Ext(f) != ".zip" {
+			os.WriteFile(filepath.Join(dir, f), []byte("not a component"), 0o644)
+			continue
 		}
+		writeTestZip(t, filepath.Join(dir, f), "data of "+f)
 	}
 	m, err := buildManifest(dir, "server-20261211-1-abc1234", "test", "Triptych",
 		pack.Source{Repo: "r/x", Ref: "main", Commit: "abc"},
@@ -36,8 +57,15 @@ func TestBuildManifestAndVerify(t *testing.T) {
 	if c, _ := m.Component(pack.CompDatabase); c.File != "release-peq-2026-12-01.zip" || c.Version != "release-2026-12-01" {
 		t.Fatalf("database = %+v", c)
 	}
-	if c, _ := m.Component(pack.CompMaps); c.Version != "server-20261211-1-abc1234" {
-		t.Fatalf("maps version = %q", c.Version)
+	c, _ := m.Component(pack.CompMaps)
+	if c.Version != "server-20261211-1-abc1234" || len(c.ContentSHA256) != 64 {
+		t.Fatalf("maps = %+v", c)
+	}
+	// The same files zipped again get the same content hash, though the zip differs.
+	again := filepath.Join(t.TempDir(), "maps-v2.zip")
+	writeTestZip(t, again, "data of maps-v1.zip", "another comment")
+	if h, _ := pack.ContentHash(again); h != c.ContentSHA256 {
+		t.Fatal("rezipped maps got another content hash")
 	}
 	data, _ := m.Marshal()
 	os.WriteFile(filepath.Join(dir, pack.ManifestFile), data, 0o644)
@@ -53,8 +81,8 @@ func TestBuildManifestAndVerify(t *testing.T) {
 	if _, err := buildManifest(dir, "v", "test", "T", pack.Source{}, nil, time.Now()); err == nil {
 		t.Fatal("missing required component not reported")
 	}
-	os.WriteFile(filepath.Join(dir, "perl-a.zip"), nil, 0o644)
-	os.WriteFile(filepath.Join(dir, "perl-b.zip"), nil, 0o644)
+	writeTestZip(t, filepath.Join(dir, "perl-a.zip"), "a")
+	writeTestZip(t, filepath.Join(dir, "perl-b.zip"), "b")
 	if _, err := buildManifest(dir, "v", "test", "T", pack.Source{}, nil, time.Now()); err == nil {
 		t.Fatal("duplicate component not reported")
 	}

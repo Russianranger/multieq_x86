@@ -58,6 +58,40 @@ type Client struct {
 // List returns up to 100 of the repository's most recent releases.
 // repo is "owner/name".
 func (c *Client) List(ctx context.Context, repo string) ([]Release, error) {
+	body, err := c.get(ctx, repo, "/releases?per_page=100")
+	if err != nil {
+		return nil, err
+	}
+	var out []Release
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("GitHub's release list could not be read: %w", err)
+	}
+	return out, nil
+}
+
+// ErrNoRelease means the repository has no release marked as the latest.
+var ErrNoRelease = errors.New("no release has been published yet")
+
+// LatestRelease returns the release GitHub marks as the latest (launcher
+// releases are; server packs are published without the mark).
+func (c *Client) LatestRelease(ctx context.Context, repo string) (Release, error) {
+	body, err := c.get(ctx, repo, "/releases/latest")
+	if errors.Is(err, errNotFound) {
+		return Release{}, ErrNoRelease
+	}
+	if err != nil {
+		return Release{}, err
+	}
+	var r Release
+	if err := json.Unmarshal(body, &r); err != nil {
+		return Release{}, fmt.Errorf("GitHub's release could not be read: %w", err)
+	}
+	return r, nil
+}
+
+var errNotFound = errors.New("not found")
+
+func (c *Client) get(ctx context.Context, repo, path string) ([]byte, error) {
 	if strings.Count(repo, "/") != 1 {
 		return nil, fmt.Errorf("release repository %q must look like owner/name", repo)
 	}
@@ -65,8 +99,7 @@ func (c *Client) List(ctx context.Context, repo string) ([]Release, error) {
 	if base == "" {
 		base = "https://api.github.com"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		strings.TrimRight(base, "/")+"/repos/"+repo+"/releases?per_page=100", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/repos/"+repo+path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -90,19 +123,17 @@ func (c *Client) List(ctx context.Context, repo string) ([]Release, error) {
 	}
 	switch {
 	case resp.StatusCode == http.StatusOK:
+		return body, nil
 	case (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) &&
 		(resp.Header.Get("X-RateLimit-Remaining") == "0" || strings.Contains(strings.ToLower(string(body)), "rate limit")):
 		return nil, ErrRateLimited
+	case resp.StatusCode == http.StatusNotFound && path != "/releases?per_page=100":
+		return nil, errNotFound
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, fmt.Errorf("release repository %s was not found on GitHub", repo)
 	default:
 		return nil, fmt.Errorf("GitHub answered %s when listing releases of %s", resp.Status, repo)
 	}
-	var out []Release
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("GitHub's release list could not be read: %w", err)
-	}
-	return out, nil
 }
 
 // Latest picks the newest published release whose tag starts with prefix.
