@@ -37,6 +37,7 @@ type PackView struct {
 	Commit    string     `json:"commit"`
 	Channel   string     `json:"channel"`
 	Complete  bool       `json:"complete"`
+	Size      int64      `json:"size"` // download size of the server files (without the world database)
 	Update    UpdateInfo `json:"update"`
 }
 
@@ -126,6 +127,11 @@ func (l *Launcher) Snapshot() Snapshot {
 	m := l.InstalledPack()
 	if m != nil {
 		s.Pack = PackView{Installed: m.Version, CreatedAt: m.CreatedAt, Commit: m.Source.Commit, Channel: m.Channel}
+		for _, c := range m.Components {
+			if c.ID != pack.CompDatabase && !c.Optional {
+				s.Pack.Size += c.Size
+			}
+		}
 		s.Pack.Complete = true
 		for _, c := range m.Components {
 			if c.Optional || c.ID == pack.CompDatabase {

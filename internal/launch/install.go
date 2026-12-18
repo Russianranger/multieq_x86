@@ -3,6 +3,7 @@ package launch
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -100,12 +101,15 @@ func (l *Launcher) checkSpace(todo []pack.Component) error {
 	return nil
 }
 
-// installComponents downloads and unpacks every component that changed.
+// installComponents brings every changed component to the pack's version,
+// all together or not at all: everything is downloaded and checked, then
+// unpacked, and only then swapped in. If a swap fails, the files already
+// swapped are put back, so the server never runs with a mix of versions.
 func (l *Launcher) installComponents(ctx context.Context, m *pack.Manifest) error {
 	var todo []pack.Component
 	var unchanged []string
 	for _, c := range l.wanted(m) {
-		if l.needsInstall(c) {
+		if l.needsInstall(c) || (l.reinstall && c.ID != pack.CompDatabase) {
 			todo = append(todo, c)
 			continue
 		}
@@ -131,33 +135,64 @@ func (l *Launcher) installComponents(ctx context.Context, m *pack.Manifest) erro
 	if err := l.checkSpace(todo); err != nil {
 		return err
 	}
+
+	// 1. Download and check everything.
+	paths := map[string]string{}
 	for i, c := range todo {
-		label := fmt.Sprintf("Downloading %s (%d of %d, %s)", describe(c.ID), i+1, len(todo), humanBytes(c.Size))
-		l.status(label)
+		l.status(fmt.Sprintf("Downloading %s (%d of %d, %s)", describe(c.ID), i+1, len(todo), humanBytes(c.Size)))
 		path, err := l.src.Fetch(ctx, c, l.Paths.Cache(), l.progress)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w (nothing was changed; finished downloads are kept for next time)", err)
 		}
+		paths[c.ID] = path
+	}
+
+	// 2. Unpack everything next to the installed files. (Only the unpacked
+	// files are cleaned up here: files a swap moved aside stay until the swap
+	// is finished or undone.)
+	defer os.RemoveAll(filepath.Join(l.Paths.Staging(), "new"))
+	var staged []stagedComponent
+	for _, c := range todo {
 		if c.ID == pack.CompDatabase {
-			l.dbZip = path // imported later, once MariaDB is running
+			l.dbZip = paths[c.ID] // imported later, once MariaDB is running
 			continue
 		}
-		l.status(fmt.Sprintf("Installing %s", describe(c.ID)))
-		entries, err := l.unpack(c, path)
+		l.status("Unpacking " + describe(c.ID))
+		sc, err := l.stage(c, paths[c.ID])
 		if err != nil {
-			return fmt.Errorf("installing %s: %w", describe(c.ID), err)
+			return fmt.Errorf("unpacking %s: %w (nothing was changed)", describe(c.ID), err)
 		}
-		l.installed.Components[c.ID] = state.InstalledComponent{
-			SHA256: c.SHA256, ContentSHA256: c.ContentSHA256, Version: c.Version, InstalledAt: time.Now().UTC(), Entries: entries,
-		}
-		if c.ID == pack.CompMariaDB {
-			l.mariadbUpdated = true
-		}
-		if err := l.saveInstalled(); err != nil {
-			return err
-		}
-		l.logf("Installed %s %s.", describe(c.ID), c.Version)
+		staged = append(staged, sc)
 	}
+	if len(staged) == 0 {
+		l.progress(-1, 0)
+		return nil
+	}
+
+	// 3. Swap them in together.
+	l.status("Installing the server files")
+	l.progress(0, 0)
+	if err := l.swapIn(m.Version, staged); err != nil {
+		return err
+	}
+	for _, sc := range staged {
+		c := sc.c
+		l.installed.Components[c.ID] = state.InstalledComponent{
+			SHA256: c.SHA256, ContentSHA256: c.ContentSHA256, Version: c.Version, InstalledAt: time.Now().UTC(), Entries: sc.entries,
+		}
+		if c.ID == pack.CompMariaDB && l.installed.DatabaseInitialized {
+			// The new MariaDB updates its system tables at the next start.
+			l.installed.MariaDBUpgradePending = true
+		}
+	}
+	if err := l.saveInstalled(); err != nil {
+		return err
+	}
+	var names []string
+	for _, sc := range staged {
+		names = append(names, describe(sc.c.ID))
+	}
+	l.logf("Installed %s from %s.", strings.Join(names, ", "), m.Version)
 	l.progress(-1, 0)
 	l.pruneCache(m)
 	return nil
@@ -204,70 +239,215 @@ func dirSize(p string) int64 {
 	return n
 }
 
-// unpack extracts a component zip into a staging folder, then swaps each
-// top-level entry into the target folder. Entries the previous version of the
-// component installed but this one does not are removed.
-func (l *Launcher) unpack(c pack.Component, zipPath string) ([]string, error) {
+// stagedComponent is a component unpacked next to the installed files,
+// waiting to be swapped in.
+type stagedComponent struct {
+	c       pack.Component
+	dir     string   // where it was unpacked
+	entries []string // its top-level files and folders
+}
+
+// stage unpacks a component zip into the staging folder and checks it.
+func (l *Launcher) stage(c pack.Component, zipPath string) (stagedComponent, error) {
 	target := l.componentTarget(c.ID)
-	staging := filepath.Join(l.Paths.Staging(), c.ID)
-	if err := os.RemoveAll(staging); err != nil {
-		return nil, err
+	dir := filepath.Join(l.Paths.Staging(), "new", c.ID)
+	if err := os.RemoveAll(dir); err != nil {
+		return stagedComponent{}, err
 	}
-	defer os.RemoveAll(staging)
-	if err := archive.Unzip(zipPath, staging, 0, l.progress); err != nil {
-		return nil, err
+	if err := archive.Unzip(zipPath, dir, 0, l.progress); err != nil {
+		return stagedComponent{}, err
 	}
-	items, err := os.ReadDir(staging)
+	items, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, err
+		return stagedComponent{}, err
 	}
 	if len(items) == 0 {
-		return nil, errors.New("the download is empty")
+		return stagedComponent{}, errors.New("the download is empty")
 	}
-	newEntries := make([]string, 0, len(items))
+	entries := make([]string, 0, len(items))
 	for _, it := range items {
-		newEntries = append(newEntries, it.Name())
+		entries = append(entries, it.Name())
 	}
-	sort.Strings(newEntries)
-
+	sort.Strings(entries)
 	// Entries must not collide with another component sharing the folder.
 	for id, other := range l.installed.Components {
 		if id == c.ID || l.componentTarget(id) != target {
 			continue
 		}
 		for _, e := range other.Entries {
-			for _, n := range newEntries {
+			for _, n := range entries {
 				if strings.EqualFold(e, n) {
-					return nil, fmt.Errorf("the pack is malformed: %s and %s both contain %s", c.ID, id, n)
+					return stagedComponent{}, fmt.Errorf("the pack is malformed: %s and %s both contain %s", c.ID, id, n)
 				}
 			}
 		}
 	}
+	return stagedComponent{c: c, dir: dir, entries: entries}, nil
+}
 
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		return nil, err
+// swapJournal lists what a swap moves, so a swap cut short (the PC turned
+// off, the launcher closed) is undone the next time the launcher runs.
+type swapJournal struct {
+	Pack  string     `json:"pack"`
+	Items []swapItem `json:"items"`
+}
+
+// swapItem is one component's part of a swap. Aside are installed entries
+// that are moved to old\<ID> (the component's previous files, and anything
+// in the way of a new entry); Fresh are new entries that did not exist.
+type swapItem struct {
+	ID     string   `json:"id"`
+	Target string   `json:"target"`
+	Aside  []string `json:"aside"`
+	Fresh  []string `json:"fresh"`
+	New    string   `json:"new"` // where the new entries were unpacked
+}
+
+func (l *Launcher) journalPath() string { return filepath.Join(l.Paths.Staging(), "swap.json") }
+func (l *Launcher) oldDir(id string) string {
+	return filepath.Join(l.Paths.Staging(), "old", id)
+}
+
+// swapIn moves the previous files of every staged component aside and the
+// new ones in. On a failure everything goes back as it was.
+func (l *Launcher) swapIn(version string, staged []stagedComponent) error {
+	j := swapJournal{Pack: version}
+	for _, sc := range staged {
+		target := l.componentTarget(sc.c.ID)
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			return err
+		}
+		it := swapItem{ID: sc.c.ID, Target: target, New: sc.dir}
+		seen := map[string]bool{}
+		names := append(append([]string(nil), l.installed.Components[sc.c.ID].Entries...), sc.entries...)
+		for _, n := range names {
+			k := strings.ToLower(n)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			if _, err := os.Lstat(filepath.Join(target, n)); err == nil {
+				it.Aside = append(it.Aside, n)
+			} else if containsFold(sc.entries, n) {
+				it.Fresh = append(it.Fresh, n)
+			}
+		}
+		j.Items = append(j.Items, it)
 	}
-	keep := map[string]bool{}
-	for _, n := range newEntries {
-		keep[strings.ToLower(n)] = true
+	os.RemoveAll(filepath.Join(l.Paths.Staging(), "old"))
+	if err := state.SaveJSON(l.journalPath(), j); err != nil {
+		return fmt.Errorf("could not prepare the update: %w", err)
 	}
-	for _, old := range l.installed.Components[c.ID].Entries {
-		if !keep[strings.ToLower(old)] {
-			if err := os.RemoveAll(filepath.Join(target, old)); err != nil {
-				return nil, fmt.Errorf("removing old %s: %w", old, err)
+	fail := func(err error) error {
+		if rerr := l.undoSwap(j); rerr != nil {
+			return fmt.Errorf("%w; putting the previous files back also failed (%v): restart Windows and open MultiEQ again to finish that", err, rerr)
+		}
+		return fmt.Errorf("%w (the previous server files were put back)", err)
+	}
+	for _, it := range j.Items {
+		old := l.oldDir(it.ID)
+		if err := os.MkdirAll(old, 0o755); err != nil {
+			return fail(err)
+		}
+		for _, n := range it.Aside {
+			if err := os.Rename(filepath.Join(it.Target, n), filepath.Join(old, n)); err != nil {
+				return fail(fmt.Errorf("moving the installed %s aside (is a server program still running?): %w", n, err))
+			}
+		}
+		if l.swapHook != nil {
+			if err := l.swapHook(it.ID); err != nil {
+				return fail(err)
+			}
+		}
+		items, err := os.ReadDir(it.New)
+		if err != nil {
+			return fail(err)
+		}
+		for _, e := range items {
+			if err := os.Rename(filepath.Join(it.New, e.Name()), filepath.Join(it.Target, e.Name())); err != nil {
+				return fail(fmt.Errorf("installing %s: %w", e.Name(), err))
 			}
 		}
 	}
-	for _, n := range newEntries {
-		dst := filepath.Join(target, n)
-		if err := os.RemoveAll(dst); err != nil {
-			return nil, fmt.Errorf("replacing %s (is a server program still running?): %w", n, err)
-		}
-		if err := os.Rename(filepath.Join(staging, n), dst); err != nil {
-			return nil, err
+	// Done: forget the journal first, so the new files are never undone
+	// once the records say they are installed.
+	if err := os.Remove(l.journalPath()); err != nil {
+		return fail(err)
+	}
+	os.RemoveAll(filepath.Join(l.Paths.Staging(), "old"))
+	return nil
+}
+
+// undoSwap puts the files a swap moved back where they were.
+func (l *Launcher) undoSwap(j swapJournal) error {
+	var firstErr error
+	note := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
-	return newEntries, nil
+	for _, it := range j.Items {
+		old := l.oldDir(it.ID)
+		for _, n := range it.Fresh {
+			note(os.RemoveAll(filepath.Join(it.Target, n)))
+		}
+		for _, n := range it.Aside {
+			saved := filepath.Join(old, n)
+			if _, err := os.Lstat(saved); err != nil {
+				continue // never moved: the installed file is still in place
+			}
+			note(os.RemoveAll(filepath.Join(it.Target, n)))
+			note(os.Rename(saved, filepath.Join(it.Target, n)))
+		}
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	return os.Remove(l.journalPath())
+}
+
+// recoverSwap undoes a swap that was cut short. It runs before any task.
+func (l *Launcher) recoverSwap() error {
+	data, err := os.ReadFile(l.journalPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var j swapJournal
+	if err := json.Unmarshal(data, &j); err != nil {
+		return fmt.Errorf("the record of an interrupted update is damaged (%v); delete %s and repair the server files", err, l.Paths.Staging())
+	}
+	if err := l.undoSwap(j); err != nil {
+		return fmt.Errorf("an interrupted update could not be undone (%v): restart Windows and open MultiEQ again", err)
+	}
+	os.RemoveAll(l.Paths.Staging())
+	l.logf("The update to %s was interrupted; the previous server files were put back.", j.Pack)
+	return nil
+}
+
+// unpack installs one component on its own (the add-on source, downloaded
+// when needed) the same way.
+func (l *Launcher) unpack(c pack.Component, zipPath string) ([]string, error) {
+	defer os.RemoveAll(filepath.Join(l.Paths.Staging(), "new"))
+	sc, err := l.stage(c, zipPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := l.swapIn(c.Version, []stagedComponent{sc}); err != nil {
+		return nil, err
+	}
+	return sc.entries, nil
+}
+
+func containsFold(list []string, s string) bool {
+	for _, x := range list {
+		if strings.EqualFold(x, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // openDump opens the first .sql file inside the database zip.

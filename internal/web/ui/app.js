@@ -585,6 +585,7 @@ function renderUpdates(s) {
   show('update-install', u.newer && !!u.available);
   $('update-install').disabled = busy;
   $('pack-install').disabled = busy;
+  $('pack-reinstall').disabled = busy || !p.installed || s.server.state !== 'stopped';
   const tb = $('test-builds');
   if (document.activeElement !== tb) tb.checked = s.settings.testBuilds;
 }
@@ -597,7 +598,11 @@ $('update-install').addEventListener('click', () => {
   const playing = gameOpen();
   task('/api/update/install', {force: playing}, ['Install the update?', (playing ? 'EverQuest is still open and will be disconnected. ' : '') + 'The server stops if it is running, the database is backed up, the new files are installed and the server starts again.', 'Install update', playing]);
 });
-$('pack-install').addEventListener('click', () => task('/api/pack/install', {}, ['Check and repair the server files?', 'Missing or damaged server files are downloaded again. The database is not touched.', 'Repair']));
+$('pack-install').addEventListener('click', () => task('/api/pack/install', {}, ['Repair the server files?', 'Server files that are missing are downloaded again, and a newer server is installed if one is published. Files that are there are not checked inside; use Reinstall all for that. Your world database is not touched.', 'Repair']));
+$('pack-reinstall').addEventListener('click', () => {
+  const size = S && S.snapshot.pack.size ? ' (about ' + bytes(S.snapshot.pack.size) + ')' : '';
+  task('/api/pack/install', {full: true}, ['Reinstall every server file?', 'Every server program, quest, map, Perl and MariaDB file is downloaded again' + size + ' and replaced. Your world database, backups and settings are kept. The server must be stopped.', 'Reinstall all']);
+});
 $('test-builds').addEventListener('change', () => saveSettings({testBuilds: $('test-builds').checked}, $('test-builds').checked ? 'Test builds are included in update checks.' : 'Only regular releases are used.'));
 
 // ---- Manage → Backups & files ----------------------------------------------------

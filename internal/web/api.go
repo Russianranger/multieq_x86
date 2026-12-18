@@ -97,7 +97,14 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return "The newest server files are installed.", s.L.InstallUpdate(ctx, forced(body))
 	})
 	task("/api/world/new", "Start a new world", none(s.L.StartNewWorld, "The next start loads a new starter world."))
-	task("/api/pack/install", "Install the server files", none(s.L.InstallPack, "The server files are installed."))
+	task("/api/pack/install", "Install the server files", func(ctx context.Context, body []byte) (string, error) {
+		var req struct{ Full bool }
+		json.Unmarshal(body, &req)
+		if req.Full {
+			return "Every server file was downloaded and replaced.", s.L.InstallPack(ctx, true)
+		}
+		return "The server files are installed.", s.L.InstallPack(ctx, false)
+	})
 	task("/api/db/open", "Open the database", none(s.L.OpenDatabase, "The database is running for maintenance; it stops by itself when it is not used."))
 	task("/api/db/close", "Stop the database", none(s.L.CloseDatabase, "The database is stopped."))
 	task("/api/backups/now", "Back up now", func(ctx context.Context, _ []byte) (string, error) {

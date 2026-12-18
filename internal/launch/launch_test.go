@@ -441,7 +441,7 @@ func TestClientAddonBuild(t *testing.T) {
 
 	// A new server pack brings a new add-on source: the build is redone.
 	l.Source = &DirSource{Dir: launchtest.MakePack(t, fake, "v2")}
-	if err := l.InstallPack(ctx); err != nil {
+	if err := l.InstallPack(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.PrepareClient(ctx); err != nil {

@@ -213,7 +213,7 @@ func buildAddon(ctx context.Context, l *launch.Launcher, source string, switches
 	}
 	// The server pack is needed only when building from its source.
 	if v := l.AddonView(); v.SourceKind == "none" && l.InstalledPack() == nil {
-		if err := l.InstallPack(ctx); err != nil {
+		if err := l.InstallPack(ctx, false); err != nil {
 			return err
 		}
 	}

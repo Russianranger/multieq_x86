@@ -90,18 +90,22 @@ type Launcher struct {
 	// GameSettle is how long a game that just opened is watched for closing
 	// at once (default 3 seconds).
 	GameSettle time.Duration
+	// QuickCheck bounds the update check when Play has a complete server to
+	// fall back on (default 10 seconds).
+	QuickCheck time.Duration
 
-	opMu           sync.Mutex // held while an operation runs
-	opts           Options
-	packReady      bool   // the pack was resolved and installed in this operation
-	src            Source // the source for the running operation
-	installed      *state.Installed
-	manifest       *pack.Manifest
-	dbZip          string
-	mariadbUpdated bool
-	booting        atomic.Bool
-	busy           atomic.Bool
-	critical       atomic.Int32 // steps that must not be interrupted are running
+	opMu      sync.Mutex // held while an operation runs
+	opts      Options
+	packReady bool   // the pack was resolved and installed in this operation
+	src       Source // the source for the running operation
+	installed *state.Installed
+	manifest  *pack.Manifest
+	dbZip     string
+	reinstall bool // replace every server file, not only changed ones
+	updateNow bool // the player asked for the update: wait longer for it
+	booting   atomic.Bool
+	busy      atomic.Bool
+	critical  atomic.Int32 // steps that must not be interrupted are running
 
 	mu          sync.Mutex
 	serverState string
@@ -123,6 +127,9 @@ type Launcher struct {
 	worldProblem string
 	update       UpdateInfo
 	zones        zoneHealth // world's zone servers while the server runs
+	// swapHook runs in an update between moving a component's files aside
+	// and moving the new ones in (tests).
+	swapHook func(id string) error
 }
 
 // ErrBusy means another task is running.
@@ -306,7 +313,7 @@ func (l *Launcher) Do(ctx context.Context, title string, fn func(ctx context.Con
 	if err := l.load(); err != nil {
 		return err
 	}
-	l.opts, l.packReady, l.src, l.dbZip, l.mariadbUpdated = Options{}, false, l.Source, "", false
+	l.opts, l.packReady, l.src, l.dbZip, l.reinstall, l.updateNow = Options{}, false, l.Source, "", false, false
 	l.writeLog("### " + title)
 	defer func() {
 		l.progress(-1, 0)
@@ -330,6 +337,9 @@ func (l *Launcher) load() error {
 		l.installed = in
 		l.recoverDBPassword()
 		l.migrateLedger()
+	}
+	if err := l.recoverSwap(); err != nil {
+		return err
 	}
 	if l.manifest == nil {
 		if data, err := os.ReadFile(l.Paths.ManifestFile()); err == nil {

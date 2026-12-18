@@ -73,6 +73,10 @@ type Installed struct {
 	LastBootedPack       string                        `json:"lastBootedPack"`
 	LastBackupAt         time.Time                     `json:"lastBackupAt"`
 	Client               ClientState                   `json:"client"`
+	// MariaDBUpgradePending is set when a new MariaDB was installed over an
+	// existing database: its system tables are updated at the next start,
+	// after a backup.
+	MariaDBUpgradePending bool `json:"mariadbUpgradePending,omitempty"`
 }
 
 // InstalledComponent is one extracted pack component.

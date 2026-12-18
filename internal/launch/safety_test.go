@@ -2,17 +2,23 @@ package launch
 
 import (
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/launch/launchtest"
+	"github.com/Russianranger/multieq_x86/internal/pack"
 	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
@@ -545,3 +551,226 @@ func TestGameThatClosesAtOnceIsReported(t *testing.T) {
 		t.Fatalf("a game that stays open: %v", err)
 	}
 }
+
+// changePack changes the named components of a test pack: their text files
+// get a line more and a new file is added, as in a real update.
+func changePack(t *testing.T, dir string, ids ...string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, pack.ManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := pack.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range m.Components {
+		if !slices.Contains(ids, c.ID) {
+			continue
+		}
+		p := filepath.Join(dir, c.File)
+		zr, err := zip.OpenReader(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for _, f := range zr.File {
+			rc, _ := f.Open()
+			body, _ := io.ReadAll(rc)
+			rc.Close()
+			if strings.HasSuffix(f.Name, ".pl") || f.Name == "COPYING" {
+				body = append(body, "\n# changed\n"...)
+			}
+			fh := f.FileHeader
+			w, err := zw.CreateHeader(&fh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Write(body)
+		}
+		w, _ := zw.Create("CHANGED-" + c.ID + ".txt")
+		w.Write([]byte("new"))
+		zw.Close()
+		zr.Close()
+		os.WriteFile(p, buf.Bytes(), 0o644)
+		sum := sha256.Sum256(buf.Bytes())
+		content, err := pack.ContentHash(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Components[i].SHA256, m.Components[i].Size, m.Components[i].ContentSHA256 = hex.EncodeToString(sum[:]), int64(buf.Len()), content
+	}
+	out, _ := m.Marshal()
+	os.WriteFile(filepath.Join(dir, pack.ManifestFile), out, 0o644)
+}
+
+type crash struct{}
+
+// 3: an update goes in all together or not at all, and a new MariaDB
+// updates its tables after a backup at the next start.
+func TestUpdatesAreAllOrNothing(t *testing.T) {
+	fake := launchtest.BuildFake(t)
+	data := t.TempDir()
+	ui := &launchtest.RecUI{}
+	l := newLauncher(t, launchtest.MakePack(t, fake, "v1"), data, ui)
+	ctx := context.Background()
+	if err := l.StartServer(ctx); err != nil {
+		t.Fatalf("start: %v\n%s", err, ui.Joined())
+	}
+	l.StopServer(ctx)
+	v2 := launchtest.MakePack(t, fake, "v2", "2026-12-12T00:00:00Z")
+	changePack(t, v2, pack.CompQuests, pack.CompMariaDB)
+	l.Source = &DirSource{Dir: v2}
+
+	read := func(p ...string) string { b, _ := os.ReadFile(filepath.Join(p...)); return string(b) }
+	isV1 := func(when string) {
+		t.Helper()
+		if v := read(l.Paths.Server(), "VERSION.txt"); v != "v1" {
+			t.Fatalf("%s: the server programs are %q", when, v)
+		}
+		if strings.Contains(read(l.Paths.Server(), "quests", "global", "global_player.pl"), "changed") ||
+			strings.Contains(read(l.Paths.MariaDB(), "COPYING"), "changed") {
+			t.Fatalf("%s: some new files were installed", when)
+		}
+		for _, f := range []string{filepath.Join(l.Paths.Server(), "CHANGED-quests.txt"), filepath.Join(l.Paths.MariaDB(), "CHANGED-mariadb.txt")} {
+			if _, err := os.Stat(f); err == nil {
+				t.Fatalf("%s: %s was left behind", when, f)
+			}
+		}
+		in, _ := state.LoadInstalled(l.Paths.InstalledFile())
+		if in.Components[pack.CompServer].Version != "v1" || in.Components[pack.CompMariaDB].Version != "v1" || in.MariaDBUpgradePending {
+			t.Fatalf("%s: records %+v", when, in.Components)
+		}
+		if m := l.InstalledPack(); m == nil || m.Version != "v1" {
+			t.Fatalf("%s: installed pack %v", when, m)
+		}
+		if _, err := os.Stat(l.journalPath()); err == nil {
+			t.Fatalf("%s: the update journal was left", when)
+		}
+	}
+
+	// A download that fails changes nothing.
+	hidden := filepath.Join(v2, "mariadb-v2.zip")
+	os.Rename(hidden, hidden+".away")
+	if err := l.InstallPack(ctx, false); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("install with a missing download: %v", err)
+	}
+	isV1("after a failed download")
+	os.Rename(hidden+".away", hidden)
+
+	// A swap that fails puts back what was already swapped (MariaDB and the
+	// server programs go before the quests).
+	l.swapHook = func(id string) error {
+		if id == pack.CompQuests {
+			return errors.New("quests are locked")
+		}
+		return nil
+	}
+	if err := l.InstallPack(ctx, false); err == nil || !strings.Contains(err.Error(), "previous server files were put back") {
+		t.Fatalf("install with a failing swap: %v", err)
+	}
+	isV1("after a failed swap")
+
+	// A swap cut short (the PC turned off): the next task undoes it.
+	l.swapHook = func(id string) error {
+		if id == pack.CompQuests {
+			panic(crash{})
+		}
+		return nil
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != (crash{}) {
+				t.Fatalf("recovered %v", r)
+			}
+		}()
+		l.InstallPack(ctx, false)
+	}()
+	if _, err := os.Stat(filepath.Join(l.Paths.Server(), "quests")); err == nil {
+		t.Fatal("the cut-short swap did not move the quests aside")
+	}
+	l.swapHook = nil
+	if err := l.Do(ctx, "Something else", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	isV1("after an interrupted swap")
+	if !strings.Contains(ui.Joined(), "The update to v2 was interrupted; the previous server files were put back.") {
+		t.Fatalf("no note about the interrupted update:\n%s", ui.Joined())
+	}
+
+	// Then the update goes in whole.
+	if err := l.InstallPack(ctx, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, ui.Joined())
+	}
+	if read(l.Paths.Server(), "VERSION.txt") != "v2" || !strings.Contains(read(l.Paths.Server(), "quests", "global", "global_player.pl"), "changed") ||
+		read(l.Paths.MariaDB(), "CHANGED-mariadb.txt") != "new" {
+		t.Fatal("the update was not installed")
+	}
+	in, _ := state.LoadInstalled(l.Paths.InstalledFile())
+	if !in.MariaDBUpgradePending {
+		t.Fatal("the new MariaDB's table update was not remembered")
+	}
+
+	// The next start backs the world up and updates MariaDB's tables once.
+	if err := l.StartServer(ctx); err != nil {
+		t.Fatalf("start after the update: %v\n%s", err, ui.Joined())
+	}
+	l.StopServer(ctx)
+	list, _ := l.Backups()
+	found := false
+	for _, b := range list {
+		found = found || b.Reason == "before-mariadb-upgrade"
+	}
+	in, _ = state.LoadInstalled(l.Paths.InstalledFile())
+	if !found || in.MariaDBUpgradePending || !strings.Contains(ui.Joined(), "Updating the database system tables") {
+		t.Fatalf("MariaDB's update: backup %v, pending %v", found, in.MariaDBUpgradePending)
+	}
+
+	// Reinstall replaces every server file, also ones that look fine.
+	os.WriteFile(filepath.Join(l.Paths.Server(), "quests", "global", "global_player.pl"), []byte("edited by hand"), 0o644)
+	if err := l.InstallPack(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read(l.Paths.Server(), "quests", "global", "global_player.pl"), "EVENT_SAY") {
+		t.Fatal("reinstall kept a changed file")
+	}
+}
+
+// Play does not wait long for GitHub when the installed server can run.
+func TestPlayDoesNotWaitLongForTheUpdateCheck(t *testing.T) {
+	fake := launchtest.BuildFake(t)
+	data := t.TempDir()
+	ui := &launchtest.RecUI{}
+	l := newLauncher(t, launchtest.MakePack(t, fake, "v1"), data, ui)
+	ctx := context.Background()
+	if err := l.StartServer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	l.StopServer(ctx)
+	held := &slowSource{}
+	l.Source = held
+	l.QuickCheck = 500 * time.Millisecond
+	start := time.Now()
+	if err := l.Do(ctx, "Play", func(ctx context.Context) error { return l.preparePack(ctx) }); err != nil {
+		t.Fatalf("prepare with a slow check: %v", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("waited %s for the update check", d)
+	}
+	if !strings.Contains(ui.Joined(), "Using the installed server v1") {
+		t.Fatalf("no fallback note:\n%s", ui.Joined())
+	}
+}
+
+// slowSource never answers before its caller gives up.
+type slowSource struct{}
+
+func (slowSource) Resolve(ctx context.Context) (*pack.Manifest, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+func (slowSource) Fetch(context.Context, pack.Component, string, func(int64, int64)) (string, error) {
+	return "", errors.New("not used")
+}
+func (slowSource) Describe() string { return "slow" }

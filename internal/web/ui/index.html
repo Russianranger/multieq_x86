@@ -187,15 +187,15 @@
   <article class="card">
    <div class="card-heading"><h3>Installed</h3><span class="tag" id="pack-tag">—</span></div>
    <dl class="facts" id="pack-facts"></dl>
-   <div class="buttons"><button type="button" class="secondary" id="pack-install">Repair server files</button></div>
-   <small>Server packs are built from the Triptych source on GitHub, tested by booting the server, and published as releases.</small>
+   <div class="buttons"><button type="button" class="secondary" id="pack-install">Repair server files</button><button type="button" class="quiet" id="pack-reinstall">Reinstall all</button></div>
+   <small>Repair downloads server files that are missing (and installs a newer server if one is published). It does not look inside files that are there; Reinstall all downloads and replaces every server file. Your world and settings are kept either way. Server packs are built from the Triptych source on GitHub, tested by booting the server, and published as releases.</small>
   </article>
   <article class="card">
    <div class="card-heading"><h3>Newest</h3><span class="tag" id="update-tag">Not checked</span></div>
    <dl class="facts" id="update-facts"></dl>
    <div class="buttons"><button type="button" class="secondary" id="update-check">Check for updates</button><button type="button" id="update-install" hidden>Install update</button></div>
    <label class="check"><input type="checkbox" id="test-builds"> Include test builds</label>
-   <small>Installing stops the server, backs up the database, updates the files and starts the server again if it was running. Saved gameplay rules are kept.</small>
+   <small>Installing downloads and checks every changed file first, so a failed download changes nothing. Then it stops the server, swaps the files in together (or puts them all back if that fails), backs up the database at the next start and starts the server again if it was running. Saved gameplay rules are kept.</small>
   </article>
  </div>
  <div class="section-title"><h2>MultiEQ</h2><span>LAUNCHER</span></div>

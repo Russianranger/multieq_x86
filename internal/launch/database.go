@@ -131,10 +131,21 @@ func (l *Launcher) startDatabase(ctx context.Context, mode string) error {
 		return err
 	}
 	l.setDBMode(mode)
-	if l.mariadbUpdated && wasInitialized {
+	if l.installed.MariaDBUpgradePending && wasInitialized {
+		// A new MariaDB updates the system tables of the existing database;
+		// the world is backed up first in case that goes wrong.
+		if exists, err := db.SchemaExists(ctx, l.worldDB()); err == nil && exists {
+			if _, err := l.backup(ctx, "before-mariadb-upgrade", "Backing up the world before updating MariaDB's tables"); err != nil {
+				return err
+			}
+		}
 		l.status("Updating the database system tables")
 		if err := db.Upgrade(ctx); err != nil {
 			l.logf("mariadb-upgrade reported a problem (see logs\\mariadb-upgrade.log): %v", err)
+		}
+		l.installed.MariaDBUpgradePending = false
+		if err := l.saveInstalled(); err != nil {
+			return err
 		}
 	}
 	return nil
