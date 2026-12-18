@@ -124,9 +124,12 @@ type Launcher struct {
 	stopClean   bool // the last server stop let world save every zone
 	// worldProblem stops Play when the existing world cannot be opened
 	// safely (WorldDamaged, WorldMissing).
-	worldProblem string
-	update       UpdateInfo
-	zones        zoneHealth // world's zone servers while the server runs
+	worldProblem  string
+	update        UpdateInfo
+	zones         zoneHealth // world's zone servers while the server runs
+	lastStop      StopReport // how the server last stopped (this run)
+	players       *PlayerSummary
+	playersLoaded bool
 	// swapHook runs in an update between moving a component's files aside
 	// and moving the new ones in (tests).
 	swapHook func(id string) error

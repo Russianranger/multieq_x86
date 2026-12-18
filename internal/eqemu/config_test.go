@@ -79,7 +79,9 @@ func TestRenderWorldConfigKeepsTypesAndOrder(t *testing.T) {
 }
 
 func TestRenderLoginConfig(t *testing.T) {
-	out, err := RenderLoginConfig(fixture(t, LoginConfigTemplate), input())
+	in := input()
+	in.AutoCreateAccounts = true
+	out, err := RenderLoginConfig(fixture(t, LoginConfigTemplate), in)
 	if err != nil {
 		t.Fatal(err)
 	}

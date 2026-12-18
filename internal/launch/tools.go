@@ -1,9 +1,7 @@
 package launch
 
 import (
-	"archive/zip"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -484,53 +482,6 @@ func (l *Launcher) LogTail(name string, max int64) (string, error) {
 	return string(data), err
 }
 
-// ExportLogs zips every log plus a status summary (no passwords) into exports\.
-func (l *Launcher) ExportLogs() (string, error) {
-	if err := os.MkdirAll(l.Paths.Exports(), 0o755); err != nil {
-		return "", err
-	}
-	dest := filepath.Join(l.Paths.Exports(), "multieq-logs-"+time.Now().Format("20060102-150405")+".zip")
-	f, err := os.Create(dest)
-	if err != nil {
-		return "", err
-	}
-	zw := zip.NewWriter(f)
-	files, _ := l.LogFiles()
-	for _, lf := range files {
-		p, err := l.logPath(lf.Name)
-		if err != nil {
-			continue
-		}
-		src, err := os.Open(p)
-		if err != nil {
-			continue
-		}
-		w, err := zw.Create(lf.Name)
-		if err == nil {
-			io.Copy(w, src)
-		}
-		src.Close()
-	}
-	safe := *l.Settings
-	safe.Secrets = state.Secrets{}
-	status := map[string]any{
-		"created": time.Now(), "settings": safe, "serverState": l.ServerState(),
-		"pack": l.InstalledPack(), "games": l.GamesRunning(),
-	}
-	if in, err := state.LoadInstalled(l.Paths.InstalledFile()); err == nil {
-		status["installed"] = in
-	}
-	if w, err := zw.Create("status.json"); err == nil {
-		data, _ := json.MarshalIndent(status, "", "  ")
-		w.Write(data)
-	}
-	if err := errors.Join(zw.Close(), f.Close()); err != nil {
-		os.Remove(dest)
-		return "", err
-	}
-	return dest, nil
-}
-
 // CleanLogs deletes log files not changed for longer than age.
 func (l *Launcher) CleanLogs(age time.Duration) (int, error) {
 	files, err := l.LogFiles()
@@ -566,7 +517,7 @@ func (l *Launcher) RebuildSharedMemory(ctx context.Context) error {
 			return err
 		}
 		defer l.stopDatabase(context.Background())
-		if err := l.writeServerConfigs(l.manifest); err != nil {
+		if err := l.writeServerConfigs(ctx, l.manifest); err != nil {
 			return err
 		}
 		return l.loadSharedMemory(ctx, true)
@@ -580,7 +531,7 @@ func (l *Launcher) RerunDatabaseUpdates(ctx context.Context) error {
 			return err
 		}
 		defer l.stopDatabase(context.Background())
-		if err := l.writeServerConfigs(l.manifest); err != nil {
+		if err := l.writeServerConfigs(ctx, l.manifest); err != nil {
 			return err
 		}
 		if _, err := l.backup(ctx, "before-updates", "Backing up the game database"); err != nil {
@@ -717,6 +668,8 @@ type SettingsUpdate struct {
 	SilenceXMLWarning *bool   `json:"silenceXmlWarning"`
 	DailyBackup       *bool   `json:"dailyBackup"`
 	KeepBackups       *int    `json:"keepBackups"`
+	AutoUpdate        *bool   `json:"autoUpdate"`
+	AllowNewAccounts  *bool   `json:"allowNewAccounts"`
 }
 
 // UpdateSettings checks and saves a settings change.
@@ -765,6 +718,15 @@ func (l *Launcher) UpdateSettings(u SettingsUpdate) error {
 	}
 	if u.DailyBackup != nil {
 		next.NoDailyBackup = !*u.DailyBackup
+	}
+	if u.AutoUpdate != nil {
+		next.NoAutoUpdate = !*u.AutoUpdate
+	}
+	if u.AllowNewAccounts != nil {
+		if *u.AllowNewAccounts != cur.AllowNewAccounts && running {
+			next.RulesPendingRestart = true // the login server reads it when it starts
+		}
+		next.AllowNewAccounts = *u.AllowNewAccounts
 	}
 	l.mu.Lock()
 	*l.Settings = next

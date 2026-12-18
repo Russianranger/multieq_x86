@@ -99,16 +99,29 @@ jobs:
       - name: Load pinned versions
         shell: bash
         run: grep -E '^[A-Z0-9_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
+      # strawberryperl.com is sometimes unreachable from the runners: the
+      # checked zip is kept in the Actions cache once it has been downloaded.
+      - name: Cache Strawberry Perl ${{ env.PERL_VERSION }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/strawberry-cache
+          key: strawberry-perl-${{ env.PERL_VERSION }}-${{ env.PERL_SHA256 }}-${{ runner.os }}
       - name: Download Strawberry Perl ${{ env.PERL_VERSION }}
         shell: pwsh
         run: |
           $zip = "$env:RUNNER_TEMP\strawberry.zip"
-          $urls = @($env:PERL_URL, $env:PERL_URL.Replace('https:', 'http:'))
-          foreach ($u in $urls) {
-            try { Invoke-WebRequest -Uri $u -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5; break } catch { Write-Warning "$u failed: $_" }
+          $cached = "$env:RUNNER_TEMP\strawberry-cache\strawberry.zip"
+          if (Test-Path $cached) {
+            Copy-Item $cached $zip
+          } else {
+            $urls = @($env:PERL_URL, $env:PERL_URL.Replace('https:', 'http:'))
+            foreach ($u in $urls) {
+              try { Invoke-WebRequest -Uri $u -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5; break } catch { Write-Warning "$u failed: $_" }
+            }
           }
           $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           if ($sha -ne $env:PERL_SHA256.Trim().ToLower()) { throw "Strawberry Perl checksum mismatch: $sha" }
+          if (-not (Test-Path $cached)) { New-Item -ItemType Directory -Force (Split-Path $cached) | Out-Null; Copy-Item $zip $cached }
           7z x -y "-o$env:RUNNER_TEMP\sp" $zip | Out-Null
           if (-not (Test-Path "$env:RUNNER_TEMP\sp\perl\lib\CORE\libperl524.a")) { throw 'libperl524.a missing' }
           "PERL524=$($env:RUNNER_TEMP -replace '\\','/')/sp/perl" >> $env:GITHUB_ENV
@@ -243,7 +256,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bash packaging/runtimes/perl.sh dist
+      - name: Load pinned versions
+        run: grep -E '^[A-Z0-9_]+=' packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
+      - name: Cache Strawberry Perl ${{ env.PERL_VERSION }}
+        uses: actions/cache@v4
+        with:
+          path: ~/strawberry-cache
+          key: strawberry-perl-${{ env.PERL_VERSION }}-${{ env.PERL_SHA256 }}-${{ runner.os }}
+      - run: PERL_CACHE=~/strawberry-cache bash packaging/runtimes/perl.sh dist
       - run: bash packaging/runtimes/mariadb.sh dist
       - run: bash packaging/runtimes/database.sh dist
       - uses: actions/upload-artifact@v4

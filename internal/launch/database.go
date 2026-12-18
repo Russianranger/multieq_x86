@@ -760,6 +760,7 @@ func (l *Launcher) backupPath(name string) (string, error) {
 func (l *Launcher) invalidateWorldData() {
 	l.installed.LastBootedPack = ""
 	l.installed.Client.ExportedFor = ""
+	l.keepPlayers(nil) // the characters are the new world's
 }
 
 // DeleteBackup removes a backup file. It waits for no task: while a backup,

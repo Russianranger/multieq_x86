@@ -411,7 +411,7 @@ func (l *Launcher) startGame() error {
 		}
 	case <-time.After(settle):
 	}
-	l.logf("EverQuest is open. At the login screen, type any account name and password: the first login creates the account.")
+	l.logf("EverQuest is open. %s", l.LoginAdvice())
 	l.status("EverQuest is running")
 	go l.stopAfterGame(g)
 	return nil

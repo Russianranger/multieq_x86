@@ -42,6 +42,7 @@ func (p Paths) ClientBackup() string  { return p.join("client-backup") }
 func (p Paths) Logs() string          { return p.join("logs") }
 func (p Paths) Exports() string       { return p.join("exports") }
 func (p Paths) SettingsFile() string  { return p.join("settings.json") }
+func (p Paths) PlayersFile() string   { return p.join("players.json") }
 func (p Paths) InstalledFile() string { return p.join("installed.json") }
 func (p Paths) ManifestFile() string  { return p.join("pack-manifest.json") }
 func (p Paths) RulesJournal() string  { return p.join("backups", "rules-pending.json") }

@@ -29,6 +29,9 @@ type ConfigInput struct {
 	DBUser        string
 	DBPassword    string
 	DBName        string
+	// AutoCreateAccounts lets the login server create an account for a name
+	// it does not know.
+	AutoCreateAccounts bool
 }
 
 func (in ConfigInput) check() error {
@@ -129,7 +132,7 @@ func RenderLoginConfig(template []byte, in ConfigInput) ([]byte, error) {
 		{"database.user", in.DBUser},
 		{"database.password", in.DBPassword},
 		{"database.db", in.DBName},
-		{"account.auto_create_accounts", true},
+		{"account.auto_create_accounts", in.AutoCreateAccounts},
 		{"worldservers.unregistered_allowed", true},
 		{"web_api.enabled", false},
 	}

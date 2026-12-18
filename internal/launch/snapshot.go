@@ -28,6 +28,9 @@ type Snapshot struct {
 	// WorldProblem is set when the existing world could not be opened safely
 	// ("damaged" or "missing"); Play stops until it is dealt with.
 	WorldProblem string `json:"worldProblem"`
+	// Players is the last known list of characters and their account names
+	// (nil until the world has run once with this launcher).
+	Players *PlayerSummary `json:"players,omitempty"`
 }
 
 // PackView describes the installed and the newest server pack.
@@ -71,6 +74,8 @@ type ServerView struct {
 	Zones          int           `json:"zones"`
 	Endpoint       string        `json:"endpoint"`
 	PendingRestart bool          `json:"pendingRestart"`
+	// LastStop is how the server last stopped while the launcher ran.
+	LastStop *StopReport `json:"lastStop,omitempty"`
 	// Problem describes a running server that does not fully work: programs
 	// that stopped on their own, or no zone servers left. Critical is set
 	// when nobody can play until it restarts.
@@ -104,6 +109,8 @@ type SettingsView struct {
 	DailyBackup       bool     `json:"dailyBackup"`
 	KeepBackups       int      `json:"keepBackups"`
 	ReleaseRepo       string   `json:"releaseRepo"`
+	AutoUpdate        bool     `json:"autoUpdate"`
+	AllowNewAccounts  bool     `json:"allowNewAccounts"`
 }
 
 // FixesView describes the optional repairs.
@@ -175,6 +182,10 @@ func (l *Launcher) Snapshot() Snapshot {
 	if s.Server.State == "" {
 		s.Server.State = Stopped
 	}
+	if ls := l.LastStop(); !ls.At.IsZero() {
+		s.Server.LastStop = &ls
+	}
+	s.Players = l.PlayerSummaryCached()
 	if s.Server.State == Running {
 		s.Server.Problem, s.Server.Critical = serviceProblem(s.Server.Processes)
 		if s.Server.Problem == "" {
@@ -224,6 +235,7 @@ func (l *Launcher) Snapshot() Snapshot {
 		WorldAddress: st.WorldAddress, Addresses: LocalAddresses(), Workers: st.Workers, MaxWorkers: state.MaxWorkers,
 		StopWithGame: st.StopServersWithGame, TestBuilds: st.IncludeTestBuilds, SilenceXMLWarning: st.SilenceXMLWarning,
 		DailyBackup: !st.NoDailyBackup, KeepBackups: st.KeepBackups, ReleaseRepo: st.ReleaseRepo,
+		AutoUpdate: !st.NoAutoUpdate, AllowNewAccounts: st.AllowNewAccounts,
 	}
 	s.Fixes.NektulosAvailable, s.Fixes.NektulosApplied = l.NektulosState()
 	return s

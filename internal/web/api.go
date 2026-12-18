@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +75,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if s.L.ClientDir() == "" {
 			return "", errors.New("choose your EverQuest game folder first (Settings → Client)")
 		}
-		return "EverQuest is starting. At the login screen, type any name and password: the first login creates the account.", s.L.Play(ctx)
+		if err := s.L.Play(ctx); err != nil {
+			return "", err
+		}
+		return "EverQuest is opening. " + s.L.LoginAdvice(), nil
 	})
 	task("/api/server/start", "Start server", none(s.L.StartServer, "The server is running."))
 	// Stop, restart and update refuse while EverQuest is open unless the
@@ -320,11 +324,33 @@ func (s *Server) routes(mux *http.ServeMux) {
 		reply(w, map[string]string{"text": text}, err)
 	})
 	mux.HandleFunc("POST /api/logs/export", func(w http.ResponseWriter, r *http.Request) {
-		path, err := s.L.ExportLogs()
+		path, err := s.L.ExportLogs(s.Info.Version)
 		if err == nil && s.Open != nil {
 			_ = s.Open(s.L.Paths.Exports())
 		}
 		reply(w, map[string]string{"path": path}, err)
+	})
+	// A help report: what went wrong and the end of the recent logs, cleaned
+	// of passwords and the Windows user name. The window offers to open its
+	// folder; nothing is sent anywhere.
+	mux.HandleFunc("POST /api/help/report", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Problem string }
+		if !readJSON(w, r, &req) {
+			return
+		}
+		if len(req.Problem) > 2000 {
+			req.Problem = req.Problem[:2000]
+		}
+		path, err := s.L.ExportReport(launch.ReportOptions{Version: s.Info.Version, Problem: req.Problem})
+		reply(w, map[string]string{"path": path, "name": filepath.Base(path)}, err)
+	})
+	// Find my character: the last known list, or read now when asked.
+	mux.HandleFunc("POST /api/players/lookup", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		sum, err := s.L.LookUpPlayers(ctx)
+		s.markDirty()
+		reply(w, sum, err)
 	})
 	mux.HandleFunc("POST /api/logs/clean", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

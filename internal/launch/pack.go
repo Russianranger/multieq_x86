@@ -9,6 +9,7 @@ import (
 
 	"github.com/Russianranger/multieq_x86/internal/ghrel"
 	"github.com/Russianranger/multieq_x86/internal/pack"
+	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
 // UpdateInfo is the result of the last update check.
@@ -19,7 +20,10 @@ type UpdateInfo struct {
 	Commit    string    `json:"commit"`
 	Channel   string    `json:"channel"`
 	Newer     bool      `json:"newer"` // newer than the installed pack
-	Error     string    `json:"error"`
+	// Download is about how much installing it downloads (the files that
+	// differ from the installed ones).
+	Download int64  `json:"download"`
+	Error    string `json:"error"`
 }
 
 // Update returns the last update check.
@@ -55,6 +59,7 @@ func (l *Launcher) CheckForUpdate(ctx context.Context) UpdateInfo {
 		info.Available, info.CreatedAt, info.Commit, info.Channel = m.Version, m.CreatedAt, m.Source.Commit, m.Channel
 		installed := l.InstalledPack()
 		info.Newer = installed == nil || (installed.Version != m.Version && !newer(installed, m))
+		info.Download = l.downloadSize(m)
 	}
 	l.mu.Lock()
 	l.update = info
@@ -127,6 +132,10 @@ func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
 		l.src = installedSource{}
 		return installed, nil
 	}
+	if l.Settings.NoAutoUpdate && !l.updateNow && installed != nil && l.complete(installed) {
+		l.src = installedSource{}
+		return installed, nil
+	}
 	l.status("Checking for server updates")
 	// Play with a complete server waits briefly for the check and plays with
 	// what is installed when GitHub is slow; a first setup or an update the
@@ -165,6 +174,27 @@ func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
 		return installed, nil
 	}
 	return nil, fmt.Errorf("could not get the server files: %w", err)
+}
+
+// downloadSize is about how much installing m downloads: its components
+// whose files differ from the installed ones (read from disk, so it can run
+// beside a task).
+func (l *Launcher) downloadSize(m *pack.Manifest) int64 {
+	in, err := state.LoadInstalled(l.Paths.InstalledFile())
+	if err != nil {
+		return 0
+	}
+	var n int64
+	for _, c := range m.Components {
+		if c.Optional || (c.ID == pack.CompDatabase && in.DatabaseImported) {
+			continue
+		}
+		if have, ok := in.Components[c.ID]; ok && sameFiles(have, c) {
+			continue
+		}
+		n += c.Size
+	}
+	return n
 }
 
 // newer reports whether pack a was built after pack b.

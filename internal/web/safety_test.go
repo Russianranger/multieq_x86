@@ -122,12 +122,12 @@ func TestQuickClicksStartOneTask(t *testing.T) {
 	}
 }
 
-// The theme, the welcome and the view are kept with the settings, not in
+// The theme, the view and the player's account are kept with the settings, not in
 // the browser (whose storage is tied to the port, which changes every run).
 func TestWindowPrefsAreKept(t *testing.T) {
 	l := plainLauncher(t)
 	s, srv := newTestServer(t, l)
-	want := state.UIPrefs{Theme: "monk", Welcomed: true, View: "advanced"}
+	want := state.UIPrefs{Theme: "monk", View: "advanced", Account: "oaktrail"}
 	if code := call(t, srv, s, "POST", "/api/ui/prefs", want, nil); code != 200 {
 		t.Fatalf("prefs: %d", code)
 	}
@@ -186,5 +186,30 @@ func TestInspectBeforeImportOrRestore(t *testing.T) {
 		if code := call(t, srv, s, "POST", "/api/backups/inspect", map[string]string{"name": name}, &bad); code != 400 || bad["error"] == "" {
 			t.Fatalf("inspect backup %s: %d %v", name, code, bad)
 		}
+	}
+}
+
+// The player view's help report and character lookup, and its settings.
+func TestPlayerViewRoutes(t *testing.T) {
+	l := plainLauncher(t)
+	s, srv := newTestServer(t, l)
+	var rep struct{ Path, Name string }
+	if code := call(t, srv, s, "POST", "/api/help/report", map[string]string{"problem": "world stopped"}, &rep); code != 200 || !strings.HasPrefix(rep.Name, "multieq-help-") {
+		t.Fatalf("help report: %d %+v", code, rep)
+	}
+	if _, err := os.Stat(filepath.Join(l.Paths.Exports(), rep.Name)); err != nil {
+		t.Fatalf("the report is not in the exports folder: %v", err)
+	}
+	var bad map[string]string
+	if code := call(t, srv, s, "POST", "/api/players/lookup", map[string]any{}, &bad); code != 400 || !strings.Contains(bad["error"], "no world") {
+		t.Fatalf("look up without a world: %d %v", code, bad)
+	}
+	if code := call(t, srv, s, "POST", "/api/settings", map[string]any{"autoUpdate": false, "allowNewAccounts": true}, nil); code != 200 {
+		t.Fatalf("settings: %d", code)
+	}
+	var cur State
+	call(t, srv, s, "GET", "/api/state", nil, &cur)
+	if cur.Snapshot.Settings.AutoUpdate || !cur.Snapshot.Settings.AllowNewAccounts || !l.Settings.NoAutoUpdate {
+		t.Fatalf("settings in the state: %+v", cur.Snapshot.Settings)
 	}
 }

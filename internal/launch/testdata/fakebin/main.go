@@ -192,6 +192,25 @@ func client(args []string) {
 		st["rules_saved"] = true
 	case strings.Contains(sql, "READ ONLY"):
 		fmt.Println("answer\n42")
+	case strings.Contains(sql, "HEX(COALESCE(NULLIF(z.long_name"):
+		// The character summary: with the login server's account names, or
+		// (when that join fails) world's account names.
+		login := "oaktrail"
+		if strings.Contains(sql, "login_accounts la") {
+			if os.Getenv("FAKE_NO_LOGIN_JOIN") != "" {
+				fail("ERROR 1054 (42S22): Unknown column 'la.source_loginserver' in 'on clause'")
+			}
+		} else {
+			login = "oaktrail-world"
+		}
+		fmt.Printf("%X\t14\t4\t%X\t%X\t1765900000\n", "Rowan", "Greater Faydark", login)
+		fmt.Printf("%X\t3\t6\t%X\t%X\t1765000000\n", "Thistle", "Qeynos", "sprout")
+	case strings.Contains(sql, "SELECT COUNT(*) FROM `release_peq`.login_accounts"):
+		n := os.Getenv("FAKE_LOGINS")
+		if n == "" {
+			n = "0"
+		}
+		fmt.Println(n)
 	case strings.Contains(sql, "LEFT JOIN `release_peq`.account"):
 		fmt.Printf("5\t%X\t12\t4\t1\t%X\t%X\t2026-12-14 20:00\n", "Ranger", "qeynos", "dad")
 	case strings.Contains(sql, "FROM `release_peq`.account a ORDER BY"):
