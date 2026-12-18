@@ -307,6 +307,11 @@ jobs:
           ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' `
             -pack-dir dist -no-client -smoke 120s launch
           if ($LASTEXITCODE -ne 0) { throw "the pack did not boot (exit code $LASTEXITCODE)" }
+      - name: Back up, change and restore the world with the real MariaDB
+        shell: pwsh
+        run: |
+          ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' -pack-dir dist backup-check
+          if ($LASTEXITCODE -ne 0) { throw "the backup round trip failed (exit code $LASTEXITCODE)" }
       - name: Build the client add-on from the pack's source with the compiler from Microsoft
         # What "Build and install" does on a player's PC. It does not hold up
         # the release: players get GitHub's build of the add-on either way.

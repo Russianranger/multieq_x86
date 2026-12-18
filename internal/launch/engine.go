@@ -103,9 +103,12 @@ type Launcher struct {
 	dbZip     string
 	reinstall bool // replace every server file, not only changed ones
 	updateNow bool // the player asked for the update: wait longer for it
-	booting   atomic.Bool
-	busy      atomic.Bool
-	critical  atomic.Int32 // steps that must not be interrupted are running
+	// resolveErr is why the release check failed when the installed pack
+	// was used instead.
+	resolveErr error
+	booting    atomic.Bool
+	busy       atomic.Bool
+	critical   atomic.Int32 // steps that must not be interrupted are running
 
 	mu          sync.Mutex
 	serverState string
@@ -316,7 +319,7 @@ func (l *Launcher) Do(ctx context.Context, title string, fn func(ctx context.Con
 	if err := l.load(); err != nil {
 		return err
 	}
-	l.opts, l.packReady, l.src, l.dbZip, l.reinstall, l.updateNow = Options{}, false, l.Source, "", false, false
+	l.opts, l.packReady, l.src, l.dbZip, l.reinstall, l.updateNow, l.resolveErr = Options{}, false, l.Source, "", false, false, nil
 	l.writeLog("### " + title)
 	defer func() {
 		l.progress(-1, 0)

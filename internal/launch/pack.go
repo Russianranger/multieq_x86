@@ -92,6 +92,17 @@ func (l *Launcher) InstallUpdate(ctx context.Context, force bool) error {
 			}
 			return err
 		}
+		if l.resolveErr != nil {
+			// The check fell back to the installed server: nothing was
+			// updated, and saying so is the honest answer.
+			err := fmt.Errorf("the update could not be downloaded (%v); the installed server %s is unchanged", l.resolveErr, l.manifest.Version)
+			if wasRunning {
+				if serr := l.startServer(ctx); serr != nil {
+					return fmt.Errorf("%w; starting the server again also failed: %v", err, serr)
+				}
+			}
+			return err
+		}
 		l.mu.Lock()
 		l.update.Newer = false
 		l.mu.Unlock()
@@ -165,6 +176,7 @@ func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
 		return m, nil
 	}
 	if installed != nil && l.complete(installed) {
+		l.resolveErr = err
 		if errors.Is(err, ghrel.ErrRateLimited) {
 			l.logf("Skipped the update check: %v. Using the installed server %s.", err, installed.Version)
 		} else {

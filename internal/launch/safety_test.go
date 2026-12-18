@@ -774,3 +774,47 @@ func (slowSource) Fetch(context.Context, pack.Component, string, func(int64, int
 	return "", errors.New("not used")
 }
 func (slowSource) Describe() string { return "slow" }
+
+// A restore that fails half way puts the world back as it was.
+func TestFailedRestorePutsTheWorldBack(t *testing.T) {
+	l, ui, _ := startedWorld(t)
+	ctx := context.Background()
+	bad := "release_peq-20261201-120000-daily.sql.gz"
+	writeGz(t, filepath.Join(l.Paths.Backups(), bad), worldDump("release_peq", 2, "-- FAIL HERE\n"), false)
+	err := l.RestoreBackup(ctx, bad)
+	if err == nil || !strings.Contains(err.Error(), "your previous world was put back") {
+		t.Fatalf("failed restore: %v\n%s", err, ui.Joined())
+	}
+	if b, _ := os.ReadFile(fakeDBState(l)); !strings.Contains(string(b), `"release_peq":true`) {
+		t.Fatal("the world is gone after a failed restore")
+	}
+	if l.WorldProblem() != "" {
+		t.Fatalf("problem after the world was put back: %s", l.WorldProblem())
+	}
+	if err := l.StartServer(ctx); err != nil {
+		t.Fatalf("start after the failed restore: %v", err)
+	}
+	l.StopServer(ctx)
+}
+
+// An update the player asked for that cannot be downloaded says so, and a
+// running server comes back with the files it had.
+func TestUpdateThatCannotBeDownloadedSaysSo(t *testing.T) {
+	fake := launchtest.BuildFake(t)
+	data := t.TempDir()
+	ui := &launchtest.RecUI{}
+	l := newLauncher(t, launchtest.MakePack(t, fake, "v1"), data, ui)
+	ctx := context.Background()
+	if err := l.StartServer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	l.Source = &DirSource{Dir: filepath.Join(t.TempDir(), "gone")}
+	err := l.InstallUpdate(ctx, true)
+	if err == nil || !strings.Contains(err.Error(), "the installed server v1 is unchanged") {
+		t.Fatalf("update without a source: %v", err)
+	}
+	if !l.ServersRunning() {
+		t.Fatal("the server did not come back")
+	}
+	l.StopServer(ctx)
+}

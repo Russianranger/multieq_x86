@@ -25,7 +25,11 @@ The run takes about an hour and a half:
    `packaging/versions.env` (MariaDB against the checksum MariaDB publishes).
 4. *Boot the pack on Windows* writes `manifest.json`, installs the pack with
    `multieqctl` into an empty folder, loads the database, runs the migrations,
-   starts every server program and checks them for two minutes. Then it stops
+   starts every server program, waits until world reports a zone server ready
+   (its console's `zonestatus`) and checks them for two minutes, failing if
+   world reports no ready zone server. Then `multieqctl backup-check` backs
+   the world up with the real MariaDB, changes it (a marker row, a dropped
+   table), restores the backup and checks that every table came back. Then it stops
    the server the way the launcher does and fails unless world saved the zones
    through its console and the database stopped with the server. Its logs are
    kept as the `smoke-logs` artifact.

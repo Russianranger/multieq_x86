@@ -136,7 +136,10 @@ func (l *Launcher) startDatabase(ctx context.Context, mode string) error {
 		// the world is backed up first in case that goes wrong.
 		if exists, err := db.SchemaExists(ctx, l.worldDB()); err == nil && exists {
 			if _, err := l.backup(ctx, "before-mariadb-upgrade", "Backing up the world before updating MariaDB's tables"); err != nil {
-				return err
+				// Without a backup the tables are not touched; the world
+				// still runs, and the update is tried at the next start.
+				l.logf("Could not back up the world before updating MariaDB's tables (%v); that update waits for the next start.", err)
+				return nil
 			}
 		}
 		l.status("Updating the database system tables")
@@ -670,23 +673,41 @@ func (l *Launcher) RestoreBackup(ctx context.Context, name string) error {
 		}
 		defer l.stopDatabase(context.Background())
 		db := l.dbInstance()
+		before := ""
 		if !partial && !rebuilt {
 			exists, err := db.SchemaExists(ctx, l.worldDB())
 			if err != nil {
 				return err
 			}
 			if exists {
-				if _, err := l.backup(ctx, "before-restore", "Backing up the current database first", name); err != nil {
+				if before, err = l.backup(ctx, "before-restore", "Backing up the current database first", name); err != nil {
 					return err
 				}
 			}
 		}
 		l.status("Restoring " + name)
 		rctx, done := l.uninterrupted(ctx)
-		err = db.Restore(rctx, src, l.progress)
-		done()
-		if err != nil {
-			return err
+		defer done()
+		if before != "" {
+			// The world becomes the backup's exactly: tables the current
+			// world has and the backup does not (from a newer server, say)
+			// are not left behind.
+			if err := db.DropSchema(rctx, l.worldDB()); err != nil {
+				return err
+			}
+		}
+		if err := db.Restore(rctx, src, l.progress); err != nil {
+			if before == "" {
+				return err
+			}
+			l.logf("Restoring %s failed: %v", name, err)
+			db.DropSchema(rctx, l.worldDB())
+			l.status("Putting your previous world back")
+			if rerr := db.Restore(rctx, filepath.Join(l.Paths.Backups(), before), l.progress); rerr != nil {
+				l.setWorldProblem(WorldMissing)
+				return fmt.Errorf("restoring %s failed (%v), and putting your previous world back failed too (%v); restore %s under Manage → Backups", name, err, rerr, before)
+			}
+			return fmt.Errorf("restoring %s failed (%v); your previous world was put back", name, err)
 		}
 		if !partial {
 			l.installed.DatabaseImported = true
