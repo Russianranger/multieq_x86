@@ -16,6 +16,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/eqemu"
 	"github.com/Russianranger/multieq_x86/internal/pack"
 	"github.com/Russianranger/multieq_x86/internal/procs"
+	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
 // StartServer installs what is missing and starts the server.
@@ -255,7 +256,7 @@ func (l *Launcher) startServer(ctx context.Context) (err error) {
 func (l *Launcher) setZoneWorkers(ctx context.Context) error {
 	n := l.Settings.Workers
 	if n <= 0 {
-		n = 4
+		n = state.DefaultWorkers
 	}
 	_, err := l.dbInstance().Query(ctx, fmt.Sprintf(
 		"INSERT INTO `%s`.launcher (name,dynamics) VALUES ('%s',%d) ON DUPLICATE KEY UPDATE dynamics=VALUES(dynamics)",

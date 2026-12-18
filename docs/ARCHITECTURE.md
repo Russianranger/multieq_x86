@@ -226,7 +226,9 @@ are moved into the world folder on the first start (renames, nothing copied).
    `backups\rules-pending.json` first and put back after (the journal stays
    until it has been applied, so a crash in between loses nothing).
 10. **Zone workers.** The `launcher` row named `trasc` gets the chosen number
-    of dynamic zones (4 by default), the same as the Android launcher.
+    of dynamic zones: 15 by default, so players spread over many zones are
+    not left waiting for a free one. (Before 0.3.1 the default was 4; a world
+    still on 4 moves to 15 once, a number chosen by hand is kept.)
 11. **Shared memory.** When the pack changed, migrations ran or the segments
     are missing, `shared\` is cleared and `shared_memory.exe` rebuilds the item
     and spell segments that zones read.

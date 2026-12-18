@@ -20,9 +20,12 @@ const DefaultReleaseRepo = "Russianranger/multieq_x86"
 // Defaults for a new world.
 const (
 	DefaultDBPort      = 13306 // the same private port the Android launcher uses
-	DefaultWorkers     = 4     // dynamic zone processes kept ready
+	DefaultWorkers     = 15    // dynamic zone processes kept ready
 	DefaultKeepBackups = 7
 	MaxWorkers         = 20
+	// SettingsRevision counts changes of defaults that existing worlds take
+	// up too (see fillDefaults).
+	SettingsRevision = 1
 )
 
 // Settings are one world's choices and the secrets generated for its local server.
@@ -45,6 +48,9 @@ type Settings struct {
 	// name. Without it, only the world's first account is created that way.
 	AllowNewAccounts    bool `json:"allowNewAccounts,omitempty"`
 	RulesPendingRestart bool `json:"rulesPendingRestart"`
+	// Revision is the SettingsRevision the file has been brought up to; 0 in
+	// files from MultiEQ 0.3.0 and older.
+	Revision int `json:"revision,omitempty"`
 	// DataDir is only read from version 0.1 settings, which lived outside the
 	// data folder; it names the folder to migrate.
 	DataDir string  `json:"dataDir,omitempty"`
@@ -120,6 +126,7 @@ func NewSettings(profile string) *Settings {
 		DBPort:              DefaultDBPort,
 		Workers:             DefaultWorkers,
 		KeepBackups:         DefaultKeepBackups,
+		Revision:            SettingsRevision,
 	}
 	s.fillSecrets()
 	return s
@@ -144,6 +151,16 @@ func (s *Settings) fillDefaults(profile string) {
 	}
 	if s.KeepBackups <= 0 {
 		s.KeepBackups = DefaultKeepBackups
+	}
+	// Revision 1 (MultiEQ 0.3.1): 15 zone workers instead of 4, so players
+	// spread over many zones (three characters, say) are not left waiting
+	// for one. A world still on the old default gets the new one; any other
+	// number was chosen and is kept, and so is 4 once chosen after this.
+	if s.Revision < 1 {
+		if s.Workers == 4 {
+			s.Workers = DefaultWorkers
+		}
+		s.Revision = 1
 	}
 }
 

@@ -50,6 +50,37 @@ func TestSettingsFillsMissingSecrets(t *testing.T) {
 	}
 }
 
+// The zone worker default moved from 4 to 15: worlds still on 4 move once,
+// numbers chosen by hand stay, and 4 chosen after the move stays too.
+func TestOldDefaultWorkersMoveToTheNewDefault(t *testing.T) {
+	for _, c := range []struct {
+		file string
+		want int
+	}{
+		{`{"workers":4}`, DefaultWorkers},
+		{`{"workers":6}`, 6},
+		{`{"workers":4,"revision":1}`, 4},
+		{`{}`, DefaultWorkers},
+	} {
+		p := filepath.Join(t.TempDir(), "settings.json")
+		os.WriteFile(p, []byte(c.file), 0o644)
+		s, _, err := LoadSettings(p, "triptych")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Workers != c.want || s.Revision != SettingsRevision {
+			t.Fatalf("%s: workers %d, revision %d", c.file, s.Workers, s.Revision)
+		}
+		again, _ := ReadSettings(p)
+		if again.Workers != c.want || again.Revision != SettingsRevision {
+			t.Fatalf("%s: not saved: %+v", c.file, again)
+		}
+	}
+	if s := NewSettings("triptych"); s.Workers != 15 || s.Revision != SettingsRevision {
+		t.Fatalf("new world: %+v", s)
+	}
+}
+
 func TestInstalledMissingAndRoundTrip(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sub", "installed.json")
 	in, err := LoadInstalled(p)
