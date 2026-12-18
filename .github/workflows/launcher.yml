@@ -81,6 +81,11 @@ jobs:
              assets = @(@{ name = 'MultiEQ.exe'; size = $new.Length; digest = "sha256:$sum"; browser_download_url = "http://127.0.0.1:$port/dl/MultiEQ.exe" }) } |
             ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM (Join-Path $rel 'latest')
           $web = Start-Process python -ArgumentList '-m', 'http.server', $port, '--bind', '127.0.0.1', '--directory', $srv -PassThru -WindowStyle Hidden
+          $served = $false
+          for ($i = 0; $i -lt 30 -and -not $served; $i++) {
+            try { Invoke-WebRequest "http://127.0.0.1:$port/repos/Russianranger/multieq_x86/releases/latest" -UseBasicParsing | Out-Null; $served = $true } catch { Start-Sleep 1 }
+          }
+          if (-not $served) { throw "the local release server did not start (exited: $($web.HasExited))" }
           $env:MULTIEQ_GITHUB_API = "http://127.0.0.1:$port"
           $old = Start-Process "$root\MultiEQ.exe" -PassThru
           $runFile = "$root\MultiEQ-data\run\ui.json"
