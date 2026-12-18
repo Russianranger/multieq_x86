@@ -1,0 +1,169 @@
+package launch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/Russianranger/multieq_x86/internal/ghrel"
+	"github.com/Russianranger/multieq_x86/internal/pack"
+)
+
+// UpdateInfo is the result of the last update check.
+type UpdateInfo struct {
+	CheckedAt time.Time `json:"checkedAt"`
+	Available string    `json:"available"`
+	CreatedAt string    `json:"createdAt"`
+	Commit    string    `json:"commit"`
+	Channel   string    `json:"channel"`
+	Newer     bool      `json:"newer"` // newer than the installed pack
+	Error     string    `json:"error"`
+}
+
+// Update returns the last update check.
+func (l *Launcher) Update() UpdateInfo {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.update
+}
+
+// InstalledPack returns the installed pack's manifest, or nil.
+func (l *Launcher) InstalledPack() *pack.Manifest {
+	data, err := os.ReadFile(l.Paths.ManifestFile())
+	if err != nil {
+		return nil
+	}
+	m, err := pack.Parse(data)
+	if err != nil {
+		return nil
+	}
+	return m
+}
+
+// CheckForUpdate asks the pack source for its newest pack. It does not
+// install anything and can run while the server runs.
+func (l *Launcher) CheckForUpdate(ctx context.Context) UpdateInfo {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	info := UpdateInfo{CheckedAt: time.Now()}
+	m, err := l.Source.Resolve(ctx)
+	if err != nil {
+		info.Error = err.Error()
+	} else {
+		info.Available, info.CreatedAt, info.Commit, info.Channel = m.Version, m.CreatedAt, m.Source.Commit, m.Channel
+		installed := l.InstalledPack()
+		info.Newer = installed == nil || (installed.Version != m.Version && !newer(installed, m))
+	}
+	l.mu.Lock()
+	l.update = info
+	l.mu.Unlock()
+	l.changed()
+	return info
+}
+
+// InstallUpdate installs the newest pack. A running server is stopped first
+// and started again afterwards; the database is backed up at that start.
+func (l *Launcher) InstallUpdate(ctx context.Context) error {
+	return l.Do(ctx, "Installing the server update", func(ctx context.Context) error {
+		wasRunning := l.ServersRunning()
+		if wasRunning {
+			l.stopServer(ctx)
+		}
+		if err := l.preparePack(ctx); err != nil {
+			return err
+		}
+		l.mu.Lock()
+		l.update.Newer = false
+		l.mu.Unlock()
+		if wasRunning {
+			return l.startServer(ctx)
+		}
+		l.status("The server files are up to date")
+		return nil
+	})
+}
+
+// InstallPack installs or repairs the server files without starting anything.
+func (l *Launcher) InstallPack(ctx context.Context) error {
+	return l.Do(ctx, "Installing the server files", func(ctx context.Context) error {
+		if l.ServersRunning() {
+			return errors.New("stop the server before installing server files")
+		}
+		if err := l.preparePack(ctx); err != nil {
+			return err
+		}
+		l.status("The server files are installed")
+		return nil
+	})
+}
+
+// resolvePack finds the pack to run: the newest published one, or the
+// installed one when offline, rate-limited or asked not to update.
+func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
+	installed := l.InstalledPack()
+	if l.opts.Offline && installed != nil {
+		l.src = installedSource{}
+		return installed, nil
+	}
+	l.status("Checking for server updates")
+	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	m, err := l.Source.Resolve(cctx)
+	if err == nil {
+		l.src = l.Source
+		if installed != nil && installed.Version != m.Version && newer(installed, m) && l.complete(installed) {
+			// Never go back to an older server on its own: it may not understand a
+			// database a newer one already updated (e.g. after a test build).
+			l.logf("The installed server %s is newer than %s, the newest one published for this channel; keeping it.", installed.Version, m.Version)
+			l.src = installedSource{}
+			return installed, nil
+		}
+		if installed == nil || installed.Version != m.Version {
+			l.logf("Server pack %s from %s.", m.Version, l.Source.Describe())
+		}
+		return m, nil
+	}
+	if installed != nil && l.complete(installed) {
+		if errors.Is(err, ghrel.ErrRateLimited) {
+			l.logf("Skipped the update check: %v. Using the installed server %s.", err, installed.Version)
+		} else {
+			l.logf("Could not check for updates (%v). Using the installed server %s.", err, installed.Version)
+		}
+		l.src = installedSource{}
+		return installed, nil
+	}
+	return nil, fmt.Errorf("could not get the server files: %w", err)
+}
+
+// newer reports whether pack a was built after pack b.
+func newer(a, b *pack.Manifest) bool {
+	ta, errA := time.Parse(time.RFC3339, a.CreatedAt)
+	tb, errB := time.Parse(time.RFC3339, b.CreatedAt)
+	return errA == nil && errB == nil && ta.After(tb)
+}
+
+// complete reports whether every component m needs is installed.
+func (l *Launcher) complete(m *pack.Manifest) bool {
+	if l.installed == nil {
+		return false
+	}
+	for _, c := range l.wanted(m) {
+		if l.needsInstall(c) {
+			return false
+		}
+	}
+	return true
+}
+
+// installedSource stands in when offline with everything installed.
+type installedSource struct{}
+
+func (installedSource) Resolve(context.Context) (*pack.Manifest, error) {
+	return nil, errors.New("offline")
+}
+func (installedSource) Fetch(context.Context, pack.Component, string, func(int64, int64)) (string, error) {
+	return "", errors.New("cannot download while offline")
+}
+func (installedSource) Describe() string { return "the installed copy" }

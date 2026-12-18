@@ -1,0 +1,403 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Russianranger/multieq_x86/internal/launch"
+	"github.com/Russianranger/multieq_x86/internal/msvc"
+)
+
+func (s *Server) routes(mux *http.ServeMux) {
+	mux.Handle("GET /", s.files)
+	mux.HandleFunc("GET /api/ping", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": s.Info.Version})
+	})
+	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("POST /api/selftest", func(w http.ResponseWriter, r *http.Request) {
+		var rep SelfTestReport
+		if s.SelfTest == nil || !readJSON(w, r, &rep) {
+			if s.SelfTest == nil {
+				http.NotFound(w, r)
+			}
+			return
+		}
+		s.SelfTest(rep)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.state())
+	})
+	mux.HandleFunc("GET /api/log", s.recentLog)
+	mux.HandleFunc("POST /api/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if s.L.Critical() {
+			writeError(w, http.StatusConflict, errors.New("this step cannot be interrupted safely; it will finish shortly"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"cancelled": s.CancelTask()})
+	})
+
+	// Tasks that take a while run in the background; the window follows them
+	// through events and gets a result when they end.
+	task := func(path, title string, fn func(ctx context.Context, body []byte) (string, error)) {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			if s.Busy() {
+				writeError(w, http.StatusConflict, launch.ErrBusy)
+				return
+			}
+			go func() {
+				msg, err := fn(context.Background(), body)
+				s.finish(title, msg, err)
+			}()
+			writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
+		})
+	}
+	none := func(f func(context.Context) error, msg string) func(context.Context, []byte) (string, error) {
+		return func(ctx context.Context, _ []byte) (string, error) { return msg, f(ctx) }
+	}
+	task("/api/play", "Play", func(ctx context.Context, _ []byte) (string, error) {
+		if s.L.ClientDir() == "" {
+			return "", errors.New("choose your EverQuest game folder first (Settings → Client)")
+		}
+		return "EverQuest is starting. At the login screen, type any name and password: the first login creates the account.", s.L.Play(ctx)
+	})
+	task("/api/server/start", "Start server", none(s.L.StartServer, "The server is running."))
+	task("/api/server/stop", "Stop server", none(s.L.StopServer, "The server and its database are stopped."))
+	task("/api/server/restart", "Restart server", none(s.L.RestartServer, "The server restarted."))
+	task("/api/client/start", "Start the game", none(s.L.StartClient, "EverQuest is starting."))
+	task("/api/client/prepare", "Prepare the game folder", none(s.L.PrepareClient, "The game folder is ready."))
+	task("/api/client/restore", "Restore the game files", func(context.Context, []byte) (string, error) {
+		return s.L.RestoreClient()
+	})
+	task("/api/client/carddata", "Copy card data", none(s.L.CopyCardData, "The Legends of Norrath card data was copied to the server."))
+	task("/api/update/install", "Install the update", none(s.L.InstallUpdate, "The newest server files are installed."))
+	task("/api/pack/install", "Install the server files", none(s.L.InstallPack, "The server files are installed."))
+	task("/api/db/open", "Open the database", none(s.L.OpenDatabase, "The database is running for maintenance; it stops by itself when it is not used."))
+	task("/api/db/close", "Stop the database", none(s.L.CloseDatabase, "The database is stopped."))
+	task("/api/backups/now", "Back up now", func(ctx context.Context, _ []byte) (string, error) {
+		name, err := s.L.BackupNow(ctx)
+		return "Saved " + name + ".", err
+	})
+	task("/api/backups/restore", "Restore a backup", func(ctx context.Context, body []byte) (string, error) {
+		var req struct{ Name string }
+		if err := json.Unmarshal(body, &req); err != nil {
+			return "", err
+		}
+		return "Restored " + req.Name + ". Start the server to use it.", s.L.RestoreBackup(ctx, req.Name)
+	})
+	task("/api/db/import", "Import a database", func(ctx context.Context, body []byte) (string, error) {
+		var req struct {
+			Path    string
+			Replace bool
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			return "", err
+		}
+		return "Imported. Start the server to use it.", s.L.ImportDatabaseFile(ctx, req.Path, req.Replace)
+	})
+	task("/api/repair/shared-memory", "Rebuild shared memory", none(s.L.RebuildSharedMemory, "Shared memory was rebuilt."))
+	task("/api/repair/migrations", "Run database updates", none(s.L.RerunDatabaseUpdates, "The database updates ran."))
+	task("/api/repair/leftovers", "Close leftover programs", none(s.L.CloseLeftovers, "Leftover server programs were closed."))
+	task("/api/repair/nektulos", "Nektulos map fix", func(ctx context.Context, body []byte) (string, error) {
+		var req struct{ Apply bool }
+		if err := json.Unmarshal(body, &req); err != nil {
+			return "", err
+		}
+		msg := "The original Nektulos maps are back."
+		if req.Apply {
+			msg = "The Nektulos map fix is applied; it takes effect when the zone next starts."
+		}
+		return msg, s.L.NektulosFix(ctx, req.Apply)
+	})
+
+	task("/api/addon/fetch", "Get the add-on source", none(s.L.FetchAddonSource, "The client add-on source is ready; choose your switches and build."))
+	task("/api/addon/build", "Build the client add-on", func(ctx context.Context, body []byte) (string, error) {
+		var req struct {
+			AcceptLicense bool `json:"acceptLicense"`
+		}
+		if len(body) > 0 {
+			if err := json.Unmarshal(body, &req); err != nil {
+				return "", err
+			}
+		}
+		b, err := s.L.BuildAddon(ctx, req.AcceptLicense)
+		if err != nil {
+			return "", err
+		}
+		msg := fmt.Sprintf("Built dinput8.dll with %s changed", plural(len(b.Changed), "switch", "switches"))
+		if s.L.AddonView().Installed {
+			return msg + " and put it in the game folder.", nil
+		}
+		return msg + ". It goes into the game folder at the next Play.", nil
+	})
+	task("/api/addon/server", "Use the server's add-on", none(s.L.UseServerAddon, "The game folder has the server's client add-on again."))
+	task("/api/app/update", "Update MultiEQ", func(ctx context.Context, _ []byte) (string, error) { return s.updateApp(ctx) })
+
+	// Quick calls answer directly.
+	mux.HandleFunc("POST /api/client/stop", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]int{"closed": s.L.StopClient()})
+	})
+	mux.HandleFunc("POST /api/client/focus", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]bool{"focused": s.L.FocusGame()})
+	})
+	mux.HandleFunc("GET /api/client/candidates", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"folders": nonNil(s.L.FindClientFolders())})
+	})
+	mux.HandleFunc("POST /api/client/folder", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Dir string }
+		if !readJSON(w, r, &req) {
+			return
+		}
+		if s.L.GamesRunning() > 0 {
+			writeError(w, http.StatusConflict, errors.New("close EverQuest before changing the game folder"))
+			return
+		}
+		if err := s.L.SetClientDir(strings.TrimSpace(req.Dir)); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		s.markDirty()
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/app/check", func(w http.ResponseWriter, r *http.Request) {
+		if s.Updater == nil {
+			writeError(w, http.StatusNotImplemented, errors.New("this copy of MultiEQ cannot update itself"))
+			return
+		}
+		writeJSON(w, http.StatusOK, s.CheckAppUpdate(r.Context()))
+	})
+	mux.HandleFunc("POST /api/update/check", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.L.CheckForUpdate(r.Context()))
+	})
+	mux.HandleFunc("GET /api/backups", func(w http.ResponseWriter, r *http.Request) {
+		list, err := s.L.Backups()
+		reply(w, map[string]any{"backups": nonNil(list), "folder": s.L.Paths.Backups()}, err)
+	})
+	mux.HandleFunc("POST /api/backups/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Name string }
+		if !readJSON(w, r, &req) {
+			return
+		}
+		err := s.L.DeleteBackup(req.Name)
+		s.markDirty()
+		reply(w, map[string]bool{"ok": true}, err)
+	})
+	mux.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) {
+		set, _ := strconv.Atoi(r.URL.Query().Get("set"))
+		v, err := s.L.Rules(r.Context(), set)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /api/rules", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Set    int               `json:"set"`
+			Values map[string]string `json:"values"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		n, err := s.L.SaveRules(r.Context(), req.Set, req.Values)
+		reply(w, map[string]any{"saved": n, "pendingRestart": s.L.ServersRunning()}, err)
+	})
+	mux.HandleFunc("POST /api/sql", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query string `json:"query"`
+			Write bool   `json:"write"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		res, err := s.L.RunSQL(r.Context(), req.Query, req.Write)
+		reply(w, res, err)
+	})
+	mux.HandleFunc("GET /api/tables", func(w http.ResponseWriter, r *http.Request) {
+		t, err := s.L.Tables(r.Context())
+		reply(w, map[string]any{"tables": nonNil(t)}, err)
+	})
+	mux.HandleFunc("GET /api/tables/rows", func(w http.ResponseWriter, r *http.Request) {
+		off, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		res, err := s.L.TableRows(r.Context(), r.URL.Query().Get("table"), off)
+		reply(w, res, err)
+	})
+	mux.HandleFunc("GET /api/players", func(w http.ResponseWriter, r *http.Request) {
+		a, c, err := s.L.Players(r.Context())
+		reply(w, map[string]any{"accounts": nonNil(a), "characters": nonNil(c)}, err)
+	})
+	mux.HandleFunc("POST /api/players/status", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     int `json:"id"`
+			Status int `json:"status"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		reply(w, map[string]bool{"ok": true}, s.L.SetAccountStatus(r.Context(), req.ID, req.Status))
+	})
+	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
+		list, err := s.L.LogFiles()
+		reply(w, map[string]any{"files": nonNil(list)}, err)
+	})
+	mux.HandleFunc("GET /api/logs/view", func(w http.ResponseWriter, r *http.Request) {
+		max, _ := strconv.ParseInt(r.URL.Query().Get("max"), 10, 64)
+		if max <= 0 || max > 4<<20 {
+			max = 256 << 10
+		}
+		text, err := s.L.LogTail(r.URL.Query().Get("name"), max)
+		reply(w, map[string]string{"text": text}, err)
+	})
+	mux.HandleFunc("POST /api/logs/export", func(w http.ResponseWriter, r *http.Request) {
+		path, err := s.L.ExportLogs()
+		if err == nil && s.Open != nil {
+			_ = s.Open(s.L.Paths.Exports())
+		}
+		reply(w, map[string]string{"path": path}, err)
+	})
+	mux.HandleFunc("POST /api/logs/clean", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Days int `json:"days"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		if req.Days < 1 {
+			req.Days = 14
+		}
+		n, err := s.L.CleanLogs(time.Duration(req.Days) * 24 * time.Hour)
+		reply(w, map[string]int{"removed": n}, err)
+	})
+	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		var req launch.SettingsUpdate
+		if !readJSON(w, r, &req) {
+			return
+		}
+		err := s.L.UpdateSettings(req)
+		s.markDirty()
+		reply(w, map[string]bool{"ok": true}, err)
+	})
+	mux.HandleFunc("GET /api/addon", func(w http.ResponseWriter, r *http.Request) {
+		v := s.L.AddonView()
+		if v.Options == nil {
+			v.Options = []launch.AddonOption{}
+		}
+		writeJSON(w, http.StatusOK, v)
+	})
+	mux.HandleFunc("GET /api/addon/license", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		lic, err := s.L.AddonLicense(ctx)
+		if err == nil {
+			if u, perr := url.Parse(lic); perr != nil || u.Scheme != "https" || u.Host == "" {
+				err = errors.New("Microsoft's channel file gave an unexpected license address")
+			}
+		}
+		reply(w, map[string]string{"url": lic, "size": msvc.SizeHint}, err)
+	})
+	mux.HandleFunc("POST /api/addon/options", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Values map[string]bool `json:"values"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		err := s.L.SetAddonOptions(req.Values)
+		s.markDirty()
+		reply(w, map[string]bool{"ok": true}, err)
+	})
+	mux.HandleFunc("POST /api/addon/source", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Dir string `json:"dir"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		err := s.L.SetAddonSource(req.Dir)
+		s.markDirty()
+		reply(w, map[string]bool{"ok": true}, err)
+	})
+	mux.HandleFunc("GET /api/fs", s.browse)
+	mux.HandleFunc("POST /api/open", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			What string `json:"what"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		p := s.L.Paths
+		dirs := map[string]string{"world": p.Data, "backups": p.Backups(), "logs": p.Logs(), "exports": p.Exports(),
+			"server": p.Server(), "client": s.L.ClientDir()}
+		dir, ok := dirs[req.What]
+		if !ok || dir == "" {
+			writeError(w, http.StatusBadRequest, errors.New("unknown folder"))
+			return
+		}
+		if s.Open == nil {
+			writeError(w, http.StatusNotImplemented, fmt.Errorf("open %s in File Explorer", dir))
+			return
+		}
+		reply(w, map[string]string{"path": dir}, s.Open(dir))
+	})
+}
+
+func (s *Server) recentLog(w http.ResponseWriter, r *http.Request) {
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	s.mu.Lock()
+	var out []logLine
+	for _, l := range s.logs {
+		if l.Seq > after {
+			out = append(out, l)
+		}
+	}
+	s.mu.Unlock()
+	if len(out) > 500 {
+		out = out[len(out)-500:]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"lines": nonNil(out)})
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	if err := dec.Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("bad request: %w", err))
+		return false
+	}
+	return true
+}
+
+func reply(w http.ResponseWriter, v any, err error) {
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, launch.ErrBusy) {
+			code = http.StatusConflict
+		}
+		writeError(w, code, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// nonNil makes empty lists encode as [] rather than null.
+func nonNil[T any](v []T) []T {
+	if v == nil {
+		return []T{}
+	}
+	return v
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}

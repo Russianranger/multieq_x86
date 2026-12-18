@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MultiEQ · Triptych</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body data-scene="play" data-area="play" data-launcher-theme="default" data-profile="custom">
+<header class="launcher-header">
+ <button type="button" id="launcher-home" aria-label="MultiEQ: Play">
+  <svg viewBox="0 0 40 48" aria-hidden="true"><path d="M20 2 36 9 34 30 20 46 6 30 4 9zM8 12l12-6 12 6M20 11v26m-9-18 9-5 9 5m-18 4 9 9 9-9M9 28l11 13 11-13"/></svg>
+  <strong>MultiEQ</strong>
+ </button>
+ <div class="launcher-quick">
+  <button type="button" id="world-toggle" aria-expanded="false" aria-controls="profile-drawer" aria-label="Choose world">
+   <span id="world-short">Triptych</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+  </button>
+  <button type="button" id="controls-toggle" aria-expanded="false" aria-controls="manual-drawer" aria-label="Server and game controls">
+   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h12m4 0h2M3 18h6m4 0h8"/><circle cx="9" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></svg>
+   <span>Controls</span>
+  </button>
+  <button type="button" id="guide-open" data-guide="index" aria-haspopup="dialog">User guide</button>
+ </div>
+</header>
+
+<main>
+<section id="profile-drawer" class="profile-selector" aria-label="World profile" hidden>
+ <div class="profile-bar">
+  <label for="world-profile">World profile</label>
+  <select id="world-profile">
+   <option value="custom" selected>TRASC Custom · Triptych</option>
+   <option value="traditional" disabled>Traditional EQEmu · coming later</option>
+   <option value="takp" disabled>TAKP World · coming later</option>
+  </select>
+  <button type="button" class="secondary" data-open="world">Open world folder</button>
+ </div>
+ <small id="profile-status">Triptych keeps its server, portable database, backups and settings in one folder.</small>
+</section>
+
+<section id="manual-drawer" class="runtime-toolbar" aria-label="Server and game controls" hidden>
+ <div class="runtime-heading">
+  <div><strong>Server runtime</strong><small id="runtime-status" role="status">Checking…</small></div>
+  <div class="session-status" aria-label="Session status">
+   <span id="db-badge" class="badge" data-state="unknown">Database · Checking</span>
+   <span id="server-badge" class="badge" data-state="unknown">Server · Checking</span>
+   <span id="client-badge" class="badge" data-state="unknown">Client · Checking</span>
+  </div>
+ </div>
+ <div class="runtime-actions">
+  <div class="control-group server-controls" role="group" aria-labelledby="server-controls-label">
+   <p id="server-controls-label" class="control-group-label">Server</p>
+   <div class="buttons">
+    <button type="button" id="ctl-server-start"><span>Start</span> <span>server</span></button>
+    <button type="button" id="ctl-server-restart" class="secondary"><span>Restart</span> <span>server</span></button>
+    <button type="button" id="ctl-server-stop" class="danger"><span>Stop</span> <span>server</span></button>
+   </div>
+  </div>
+  <div class="control-group client-controls" role="group" aria-labelledby="client-controls-label">
+   <p id="client-controls-label" class="control-group-label">Client</p>
+   <div class="buttons">
+    <button type="button" id="ctl-client-start"><span>Start</span> <span>RoF2</span></button>
+    <button type="button" id="ctl-client-stop" class="danger"><span>Stop</span> <span>client</span></button>
+   </div>
+  </div>
+ </div>
+ <small class="hint drawer-hint">The portable database starts with the server and stops with it. The editors open it briefly while the server is off.</small>
+</section>
+
+<div id="notice" role="status" hidden></div>
+<div id="activity" class="activity" hidden>
+ <span class="pulse"></span>
+ <div class="activity-copy"><strong id="activity-title">Working</strong><small id="activity-detail"></small><div class="bar" id="activity-bar" hidden><i id="activity-fill"></i></div></div>
+ <button type="button" id="cancel" class="quiet">Cancel operation</button>
+</div>
+<div id="offline" class="offline" hidden>
+ <strong>MultiEQ is not answering.</strong>
+ <span id="offline-text">It may have been closed. Open MultiEQ again to continue; this window reconnects by itself.</span>
+</div>
+<div id="restarting" class="pending" role="status" hidden><strong>MultiEQ is updating.</strong> <span id="restarting-text"></span></div>
+
+<section id="welcome" hidden aria-labelledby="welcome-title">
+ <div class="welcome-intro">
+  <div><span class="welcome-eyebrow">Getting started</span><h1 id="welcome-title">Choose your world</h1>
+  <p>Each world keeps its own server, characters, files and settings.</p></div>
+ </div>
+ <div class="world-cards">
+  <button type="button" class="world-card" data-world="custom" aria-pressed="true"><span class="world-tick"></span><span class="world-label">TRASC Custom</span><strong>Triptych</strong><span class="world-info">The Triptych Triumvirate server with its custom spells and content, for the Rain of Fear 2 client.</span></button>
+  <button type="button" class="world-card" data-world="traditional" disabled><span class="world-label">Coming later</span><strong>Traditional EQEmu</strong><span class="world-info">A stock EQEmu world.</span></button>
+  <button type="button" class="world-card" data-world="takp" disabled><span class="world-label">Coming later</span><strong>TAKP</strong><span class="world-info">The Al'Kabor Project world.</span></button>
+ </div>
+ <div id="welcome-selection">
+  <div><strong>Triptych</strong><p>The first start downloads the server, sets up its portable database and prepares your game folder. Nothing is installed into Windows.</p></div>
+  <button type="button" id="welcome-start">Start setup</button>
+ </div>
+</section>
+
+<nav class="primary-nav" aria-label="Main areas">
+ <button type="button" data-area="play" class="active" aria-current="page">Play</button><button type="button" data-area="manage">Manage</button><button type="button" data-area="customize">Customize</button><button type="button" data-area="settings">Settings</button>
+</nav>
+<nav class="secondary-nav" aria-label="Manage sections" data-nav-area="manage" hidden>
+ <button type="button" data-tab="setup">Setup</button><button type="button" data-tab="server">Server</button><button type="button" data-tab="updates">Updates &amp; builds</button><button type="button" data-tab="files">Backups &amp; files</button>
+</nav>
+<nav class="secondary-nav" aria-label="Customize sections" data-nav-area="customize" hidden>
+ <button type="button" data-tab="gameplay">Gameplay</button><button type="button" data-tab="players">Players</button><button type="button" data-tab="database">Database</button><button type="button" data-tab="addon">Client add-on</button>
+</nav>
+<nav class="secondary-nav" aria-label="Settings sections" data-nav-area="settings" hidden>
+ <button type="button" data-tab="client">Client</button><button type="button" data-tab="fixes">Repairs</button><button type="button" data-tab="logs">Logs</button><button type="button" data-tab="theme">Launcher theme</button>
+</nav>
+
+<section class="overview"><div><p class="eyebrow">TRIPTYCH · WINDOWS</p><h1 id="headline">Your next adventure.</h1><p id="summary">Check your world, finish setup and return to the game.</p></div><div class="meter"><strong id="free">—</strong><span>storage available</span></div></section>
+
+<!-- Play -->
+<section id="play" class="tab active" aria-label="Play">
+ <div id="app-update" class="pending" hidden><span id="app-update-text"></span> <button type="button" class="secondary" id="app-update-install">Update and restart</button> <a id="app-update-notes" target="_blank" rel="noopener">What's new</a></div>
+ <div class="guided-play">
+  <div class="readiness-hero">
+   <p class="eyebrow" id="play-world">TRASC CUSTOM · TRIPTYCH</p>
+   <h2 id="play-title">Checking your world…</h2>
+   <p id="play-text"></p>
+   <div id="play-folder" class="folder-picker" hidden>
+    <div id="play-candidates" class="candidates"></div>
+    <div class="path-bar"><input id="play-folder-input" type="text" spellcheck="false" autocomplete="off" placeholder="C:\EverQuest RoF2" aria-label="Game folder"><button type="button" class="secondary" id="play-folder-browse">Browse…</button><button type="button" id="play-folder-use">Use folder</button></div>
+   </div>
+   <div class="buttons">
+    <button type="button" id="play-primary">Play Triptych</button>
+    <button type="button" class="secondary" id="play-secondary" hidden>Stop server</button>
+    <button type="button" class="quiet" id="play-manage">Manage world</button>
+   </div>
+   <p id="play-update" class="play-update" hidden></p>
+   <p id="play-login-note">At the login screen, type any account name and password: the first login creates the account.</p>
+  </div>
+  <details id="play-verification" open>
+   <summary>World readiness</summary>
+   <div id="play-bars"></div>
+   <ul id="play-checks"></ul>
+  </details>
+ </div>
+</section>
+
+<!-- Manage → Setup -->
+<section id="setup" class="tab" aria-label="Setup">
+ <div class="section-title"><h2>Set up Triptych</h2><span>FIRST RUN</span></div>
+ <p>Play does every step for you. Run them one at a time here if you prefer, or to check what is done.</p>
+ <ol id="setup-steps" class="setup-steps"></ol>
+ <details class="fold card">
+  <summary>Bring your own database</summary>
+  <p>Load a database file (.sql, .sql.gz or a .zip with a .sql inside) instead of the world database that comes with the server. The server must be stopped. The current database is backed up first.</p>
+  <div class="path-bar"><input id="import-path" type="text" spellcheck="false" autocomplete="off" placeholder="D:\backups\triptych.sql.gz" aria-label="Database file"><button type="button" class="secondary" id="import-browse">Browse…</button></div>
+  <label class="check"><input type="checkbox" id="import-replace"> Replace the existing world database</label>
+  <div class="buttons"><button type="button" id="import-run">Import database</button></div>
+ </details>
+</section>
+
+<!-- Manage → Server -->
+<section id="server" class="tab" aria-label="Server">
+ <div class="section-title"><h2>Server</h2><span id="server-since"></span></div>
+ <div id="server-pending" class="pending" hidden>Saved changes take effect when the server restarts. <button type="button" class="secondary" id="server-pending-restart">Restart now</button></div>
+ <div class="grid">
+  <article class="card">
+   <div class="card-heading"><h3>Status</h3><span class="tag" id="server-tag">Stopped</span></div>
+   <p id="server-text"></p>
+   <div class="processes" id="server-processes"></div>
+   <div class="buttons"><button type="button" id="server-start">Start server</button><button type="button" class="secondary" id="server-restart">Restart</button><button type="button" class="danger" id="server-stop">Stop server</button></div>
+   <small>Stopping asks the world to save every zone first, then stops the portable database.</small>
+  </article>
+  <article class="card">
+   <div class="card-heading"><h3>Connection</h3></div>
+   <p>Players on this PC use 127.0.0.1. To let another PC on your network join, choose this PC's network address and restart the server.</p>
+   <label for="address-select">Server address</label>
+   <div class="path-bar"><select id="address-select"></select><input id="address-custom" type="text" spellcheck="false" autocomplete="off" placeholder="192.168.1.20" aria-label="Other address"></div>
+   <div class="buttons"><button type="button" class="secondary" id="address-save">Save address</button></div>
+   <small id="endpoint"></small>
+   <label for="workers">Zone workers</label>
+   <div class="path-bar"><input id="workers" type="number" min="1" max="20" step="1"><button type="button" class="secondary" id="workers-save">Save</button></div>
+   <small>Zones that stay ready for players. More use more memory. Applies at the next server start.</small>
+  </article>
+ </div>
+</section>
+
+<!-- Manage → Updates -->
+<section id="updates" class="tab" aria-label="Updates and builds">
+ <div class="section-title"><h2>Updates &amp; builds</h2><span>SERVER PACK</span></div>
+ <div class="grid">
+  <article class="card">
+   <div class="card-heading"><h3>Installed</h3><span class="tag" id="pack-tag">—</span></div>
+   <dl class="facts" id="pack-facts"></dl>
+   <div class="buttons"><button type="button" class="secondary" id="pack-install">Repair server files</button></div>
+   <small>Server packs are built from the Triptych source on GitHub, tested by booting the server, and published as releases.</small>
+  </article>
+  <article class="card">
+   <div class="card-heading"><h3>Newest</h3><span class="tag" id="update-tag">Not checked</span></div>
+   <dl class="facts" id="update-facts"></dl>
+   <div class="buttons"><button type="button" class="secondary" id="update-check">Check for updates</button><button type="button" id="update-install" hidden>Install update</button></div>
+   <label class="check"><input type="checkbox" id="test-builds"> Include test builds</label>
+   <small>Installing stops the server, backs up the database, updates the files and starts the server again if it was running. Saved gameplay rules are kept.</small>
+  </article>
+ </div>
+ <div class="section-title"><h2>MultiEQ</h2><span>LAUNCHER</span></div>
+ <article class="card">
+  <div class="card-heading"><h3>This launcher</h3><span class="tag" id="app-tag">Not checked</span></div>
+  <dl class="facts" id="app-facts"></dl>
+  <div class="buttons"><button type="button" class="secondary" id="app-check">Check for a new MultiEQ</button><button type="button" id="app-install" hidden>Update and restart</button></div>
+  <small id="app-note">Updating downloads the new MultiEQ.exe from GitHub, checks it, puts it in place of this one and restarts the launcher in a new window. The server stops first if it is running; your world, settings and backups are not touched.</small>
+ </article>
+</section>
+
+<!-- Manage → Backups & files -->
+<section id="files" class="tab" aria-label="Backups and files">
+ <div class="section-title"><h2>Backups &amp; files</h2><span id="backup-count"></span></div>
+ <article class="card">
+  <div class="card-heading"><h3>Database backups</h3></div>
+  <p>The database is backed up before every server update, once a day at server start, and before restores, imports and SQL changes.</p>
+  <div class="buttons"><button type="button" id="backup-now">Back up now</button><button type="button" class="secondary" data-open="backups">Open backups folder</button></div>
+  <div class="table-wrap"><table><thead><tr><th>Backup</th><th>Reason</th><th>Made</th><th>Size</th><th></th></tr></thead><tbody id="backup-list"></tbody></table></div>
+  <div class="option-checks">
+   <label class="check"><input type="checkbox" id="daily-backup"> Back up once a day when the server starts</label>
+   <div class="option-field"><label for="keep-backups">Automatic backups to keep</label><div class="path-bar"><input id="keep-backups" type="number" min="1" max="100"><button type="button" class="secondary" id="keep-save">Save</button></div></div>
+  </div>
+  <small>Backups you make with Back up now are never removed automatically.</small>
+ </article>
+ <article class="card">
+  <div class="card-heading"><h3>Folders</h3></div>
+  <p id="world-path"></p>
+  <div class="buttons"><button type="button" class="secondary" data-open="world">World folder</button><button type="button" class="secondary" data-open="server">Server folder</button><button type="button" class="secondary" data-open="logs">Logs</button><button type="button" class="secondary" data-open="exports">Exports</button></div>
+  <small>Everything for this world, the database included, is in this one folder. Stop the server before copying or moving it.</small>
+ </article>
+</section>
+
+<!-- Customize → Gameplay -->
+<section id="gameplay" class="tab" aria-label="Gameplay rules">
+ <div class="section-title"><h2>Gameplay rules</h2><span id="rules-source"></span></div>
+ <div id="rules-pending" class="pending" hidden>Saved rules take effect when the server restarts. <button type="button" class="secondary" id="rules-restart">Restart now</button></div>
+ <article class="card gameplay-controls">
+  <div class="rules-toolbar">
+   <div><label for="rules-set">Rule set</label><select id="rules-set"></select></div>
+   <div class="grow"><label for="rules-search">Find a rule</label><input id="rules-search" type="search" spellcheck="false" autocomplete="off" placeholder="experience, MaxLevel, bots…"></div>
+   <label class="check"><input type="checkbox" id="rules-changed"> Only rules that differ from the server's defaults</label>
+  </div>
+  <div class="buttons"><button type="button" id="rules-load" class="secondary">Load rules</button><button type="button" id="rules-save" disabled>Save changes</button><button type="button" class="quiet" id="rules-discard" disabled>Discard</button></div>
+  <p class="hint" id="rules-status">Rules are read from the world database. While the server is stopped, the database opens briefly for this.</p>
+  <div id="rules-errors" hidden></div>
+ </article>
+ <div id="rules-list"></div>
+</section>
+
+<!-- Customize → Players -->
+<section id="players" class="tab" aria-label="Players">
+ <div class="section-title"><h2>Players</h2><span>ACCOUNTS &amp; CHARACTERS</span></div>
+ <article class="card">
+  <div class="card-heading"><h3>Accounts</h3><button type="button" class="secondary small" id="players-load">Load</button></div>
+  <p>Accounts are created at the first login. Status 255 makes an account a game master with every command; it applies at the next login.</p>
+  <div class="table-wrap"><table><thead><tr><th>Account</th><th>Characters</th><th>Created</th><th>Status</th></tr></thead><tbody id="account-list"></tbody></table></div>
+ </article>
+ <article class="card">
+  <div class="card-heading"><h3>Characters</h3></div>
+  <div class="table-wrap"><table><thead><tr><th>Name</th><th>Level</th><th>Class</th><th>Race</th><th>Zone</th><th>Account</th><th>Last login</th></tr></thead><tbody id="char-list"></tbody></table></div>
+ </article>
+</section>
+
+<!-- Customize → Database -->
+<section id="database" class="tab" aria-label="Database">
+ <div class="section-title"><h2>Database</h2><span>PORTABLE MARIADB</span></div>
+ <div class="grid">
+  <article class="card">
+   <div class="card-heading"><h3>Status</h3><span class="tag" id="db-tag">Off</span></div>
+   <p id="db-text"></p>
+   <dl class="facts" id="db-facts"></dl>
+   <div class="buttons"><button type="button" class="secondary" id="db-close" hidden>Stop database now</button></div>
+  </article>
+  <article class="card">
+   <div class="card-heading"><h3>Tables</h3><button type="button" class="secondary small" id="tables-load">Load</button></div>
+   <div class="table-wrap short"><table><thead><tr><th>Table</th><th>Rows</th><th>Size</th></tr></thead><tbody id="table-list"></tbody></table></div>
+  </article>
+ </div>
+ <article class="card">
+  <div class="card-heading"><h3>SQL editor</h3></div>
+  <textarea id="sql" rows="6" spellcheck="false" placeholder="SELECT name, level FROM character_data ORDER BY level DESC LIMIT 20"></textarea>
+  <label class="check"><input type="checkbox" id="sql-write"> Write mode: allow statements that change the database (the server must be stopped; a backup is made first)</label>
+  <div class="buttons"><button type="button" id="sql-run">Run</button></div>
+  <small id="sql-status"></small>
+  <div class="table-wrap"><table id="sql-result"></table></div>
+  <div class="buttons" id="table-pager" hidden><button type="button" class="secondary" id="page-prev">Previous 100</button><button type="button" class="secondary" id="page-next">Next 100</button></div>
+ </article>
+</section>
+
+<!-- Customize → Client add-on -->
+<section id="addon" class="tab" aria-label="Client add-on">
+ <div class="section-title"><h2>Client add-on</h2><span>DINPUT8.DLL</span></div>
+ <div id="addon-pending" class="pending" hidden><span id="addon-pending-text"></span> <button type="button" class="secondary" id="addon-pending-build">Build and install</button></div>
+ <div class="grid">
+  <article class="card">
+   <div class="card-heading"><h3>Your add-on</h3><span class="tag" id="addon-tag">Server's</span></div>
+   <p>The add-on (dinput8.dll) gives the game Triptych's client features. GitHub builds it with every server; here you can build it on this PC with your own switches. MultiEQ keeps the original file and rebuilds yours by itself when the server is updated.</p>
+   <dl class="facts" id="addon-facts"></dl>
+   <div class="buttons"><button type="button" id="addon-build">Build and install</button><button type="button" class="secondary" id="addon-server" hidden>Use the server's add-on</button></div>
+   <p class="field-error" id="addon-problem" hidden></p>
+  </article>
+  <article class="card">
+   <div class="card-heading"><h3>Source</h3><span class="tag" id="addon-source-tag">—</span></div>
+   <p id="addon-source-text">The add-on is built from the Triptych source that comes with the server.</p>
+   <div class="buttons"><button type="button" class="secondary" id="addon-fetch" hidden>Download the source</button></div>
+   <details class="more">
+    <summary>Build from my own source folder</summary>
+    <p class="hint">A Release-NMS-Client folder, or a Triptych checkout that has one. Use this to try changes to the add-on's code.</p>
+    <div class="path-bar"><input id="addon-folder" type="text" spellcheck="false" autocomplete="off" aria-label="Add-on source folder"><button type="button" class="secondary" id="addon-browse">Browse…</button><button type="button" id="addon-folder-use">Use folder</button></div>
+    <button type="button" class="quiet" id="addon-pack-source" hidden>Go back to the server's source</button>
+   </details>
+  </article>
+ </div>
+ <article class="card">
+  <div class="card-heading"><h3>Switches</h3><span id="addon-count"></span></div>
+  <div class="rules-toolbar single">
+   <div><label for="addon-search">Find a switch</label><input id="addon-search" type="search" spellcheck="false" autocomplete="off" placeholder="fov, map, races…"></div>
+   <label class="check"><input type="checkbox" id="addon-changed"> Only switches that differ from the source's defaults</label>
+  </div>
+  <div class="buttons"><button type="button" id="addon-save" disabled>Save switches</button><button type="button" class="quiet" id="addon-discard" disabled>Discard</button><button type="button" class="quiet" id="addon-reset">Reset to the defaults</button></div>
+  <p class="hint" id="addon-status">The switches come from the add-on's _options.h. Saved switches are used at the next build and kept across server updates.</p>
+ </article>
+ <div id="addon-list"></div>
+</section>
+
+<!-- Settings → Client -->
+<section id="client" class="tab" aria-label="Client">
+ <div class="section-title"><h2>Game client</h2><span>EVERQUEST ROF2</span></div>
+ <article class="card">
+  <div class="card-heading"><h3>Game folder</h3><span class="tag" id="client-tag">—</span></div>
+  <p>The folder with eqgame.exe from Rain of Fear 2. MultiEQ adds the spell book patch, the Triptych interface and spell files, and keeps a copy of every file it changes.</p>
+  <div class="path-bar"><input id="client-folder" type="text" spellcheck="false" autocomplete="off" aria-label="Game folder"><button type="button" class="secondary" id="client-browse">Browse…</button><button type="button" id="client-use">Use folder</button></div>
+  <div id="client-candidates" class="candidates"></div>
+  <button type="button" class="quiet" id="client-find">Look for game folders</button>
+  <ul class="checklist" id="client-checks"></ul>
+  <p class="hint">The client add-on (dinput8.dll) can be built with your own switches under Customize → Client add-on.</p>
+  <div class="buttons"><button type="button" class="secondary" id="client-prepare">Prepare game folder</button><button type="button" class="secondary" data-open="client">Open game folder</button><button type="button" class="danger" id="client-restore">Restore original files</button></div>
+ </article>
+ <article class="card">
+  <div class="card-heading"><h3>Options</h3></div>
+  <label class="check"><input type="checkbox" id="stop-with-game"> Stop the server when the game closes</label>
+  <label class="check"><input type="checkbox" id="silence-xml"> Hide the "XML files are not compatible" message at login</label>
+  <div class="buttons"><button type="button" class="secondary" id="carddata">Copy Legends of Norrath card data to the server</button></div>
+  <small id="carddata-state"></small>
+ </article>
+</section>
+
+<!-- Settings → Repairs -->
+<section id="fixes" class="tab" aria-label="Repairs">
+ <div class="section-title"><h2>Repairs</h2><span>WHEN SOMETHING IS WRONG</span></div>
+ <div class="grid">
+  <article class="card"><h3>Rebuild shared memory</h3><p>Rebuilds the item and spell data the zones share. Try this when items or spells look wrong after an update.</p><button type="button" class="secondary" id="fix-shared">Rebuild</button><small>The server must be stopped.</small></article>
+  <article class="card"><h3>Run database updates</h3><p>Runs the server's database updates again. Saved gameplay rules are kept. A backup is made first.</p><button type="button" class="secondary" id="fix-migrations">Run updates</button><small>The server must be stopped.</small></article>
+  <article class="card"><h3>Close leftover programs</h3><p>Closes server programs or a database left running from this world's folder, for example after a crash.</p><button type="button" class="secondary" id="fix-leftovers">Close leftovers</button></article>
+  <article class="card"><h3>Nektulos map fix</h3><p id="nektulos-text">Uses the older Nektulos Forest maps, which fix falling through the world near the Neriak gates. Reversible.</p><div class="buttons"><button type="button" class="secondary" id="nektulos-apply">Apply fix</button><button type="button" class="quiet" id="nektulos-revert">Undo</button></div></article>
+ </div>
+</section>
+
+<!-- Settings → Logs -->
+<section id="logs" class="tab" aria-label="Logs">
+ <div class="section-title"><h2>Logs</h2><span>LAUNCHER &amp; SERVER</span></div>
+ <article class="card">
+  <div class="card-heading"><h3>Launcher activity</h3><label class="check inline"><input type="checkbox" id="log-follow" checked> Follow</label></div>
+  <pre id="live-log" class="log" tabindex="0"></pre>
+ </article>
+ <article class="card">
+  <div class="card-heading"><h3>Log files</h3><button type="button" class="secondary small" id="logs-load">Refresh</button></div>
+  <div class="path-bar"><select id="log-file" aria-label="Log file"></select><button type="button" class="secondary" id="log-view">View</button></div>
+  <pre id="log-text" class="log" tabindex="0" hidden></pre>
+  <div class="buttons"><button type="button" id="logs-export">Export logs for help</button><button type="button" class="secondary" id="logs-clean">Delete logs older than 14 days</button><button type="button" class="secondary" data-open="logs">Open logs folder</button></div>
+  <small>The export is a .zip with the launcher and server logs and the settings, with every password removed.</small>
+ </article>
+</section>
+
+<!-- Settings → Theme -->
+<section id="theme" class="tab" aria-label="Launcher theme">
+ <div class="section-title"><h2>Launcher theme</h2><span>APPEARANCE</span></div>
+ <article class="card theme-setting">
+  <label for="launcher-theme">Launcher theme</label>
+  <select id="launcher-theme"><option value="default">Default</option><option value="necromancer">Necromancer</option><option value="monk">Monk</option><option value="1999">1999</option></select>
+  <small id="launcher-theme-status" role="status">Default theme.</small>
+ </article>
+</section>
+
+<footer><span id="footer-version">MultiEQ</span><span id="footer-path"></span></footer>
+</main>
+
+<dialog id="browser" aria-labelledby="browser-title">
+ <form method="dialog" class="browser">
+  <div class="browser-head"><h3 id="browser-title">Choose a folder</h3><button type="submit" class="quiet small" value="cancel" aria-label="Close">✕</button></div>
+  <div class="browser-body">
+   <nav id="browser-places" aria-label="Places"></nav>
+   <div class="browser-main">
+    <div class="path-bar"><button type="button" class="secondary small" id="browser-up" aria-label="Up one folder">↑</button><input id="browser-path" type="text" spellcheck="false" autocomplete="off" aria-label="Path"><button type="button" class="secondary small" id="browser-go">Go</button></div>
+    <ul id="browser-list" class="browser-list"></ul>
+    <small id="browser-hint"></small>
+   </div>
+  </div>
+  <div class="buttons browser-actions"><button type="button" id="browser-choose">Use this folder</button><button type="submit" class="secondary" value="cancel">Cancel</button></div>
+ </form>
+</dialog>
+
+<dialog id="confirm" aria-labelledby="confirm-title">
+ <form method="dialog">
+  <h3 id="confirm-title">Are you sure?</h3>
+  <p id="confirm-text"></p>
+  <p id="confirm-more" hidden><a id="confirm-link" target="_blank" rel="noopener"></a></p>
+  <div class="buttons"><button type="submit" value="ok" id="confirm-ok">Continue</button><button type="submit" value="cancel" class="secondary">Cancel</button></div>
+ </form>
+</dialog>
+
+<dialog id="guide" aria-labelledby="guide-title">
+ <form method="dialog" class="guide">
+  <div class="browser-head"><h3 id="guide-title">User guide</h3><button type="submit" class="quiet small" aria-label="Close">✕</button></div>
+  <div class="guide-body">
+   <nav class="guide-topics" id="guide-topics" aria-label="Topics">
+    <button type="button" data-topic="index">Getting started</button>
+    <button type="button" data-topic="play">Playing</button>
+    <button type="button" data-topic="database">The database</button>
+    <button type="button" data-topic="rules">Gameplay rules</button>
+    <button type="button" data-topic="backups">Backups</button>
+    <button type="button" data-topic="network">Playing from another PC</button>
+    <button type="button" data-topic="trouble">Troubleshooting</button>
+   </nav>
+   <article id="guide-text">
+    <section data-topic="index">
+     <h4>Getting started</h4>
+     <p>Press <b>Play</b>. The first time, MultiEQ asks for your EverQuest Rain of Fear 2 folder, downloads the Triptych server, sets up its portable database, prepares your game folder and opens the game. Later starts take a few seconds.</p>
+     <p>Nothing is installed into Windows: the server, the database and the backups all live in one folder (shown under Manage → Backups &amp; files). Closing this window stops the server once you have left the game.</p>
+    </section>
+    <section data-topic="play" hidden>
+     <h4>Playing</h4>
+     <p>At the login screen type any account name and password. The first login creates the account; use the same name and password next time.</p>
+     <p>While you play, this window can stay closed or minimized. Use <b>Return to game</b> to bring EverQuest to the front, and <b>Controls</b> to start or stop the server and the game by hand.</p>
+    </section>
+    <section data-topic="database" hidden>
+     <h4>The database</h4>
+     <p>The world lives in a portable MariaDB database inside the world folder. It starts when the server starts and stops when the server stops, so nothing runs in the background when you are not playing.</p>
+     <p>The editors (gameplay rules, players, SQL) can work while the server is stopped: the database then opens for a moment and closes again by itself after two idle minutes. You can also stop it at once under Customize → Database.</p>
+    </section>
+    <section data-topic="rules" hidden>
+     <h4>Gameplay rules</h4>
+     <p>Rules are the server's settings: experience rates, level cap, bots and hundreds more. Find one, change its value and press <b>Save changes</b>. Each value is checked against the server's source before it is saved, and the rules table is backed up first.</p>
+     <p>The server reads rules when it starts, so restart it after saving. Saved rules survive server updates.</p>
+    </section>
+    <section data-topic="backups" hidden>
+     <h4>Backups</h4>
+     <p>MultiEQ backs up the database before updates, imports, restores and SQL changes, and once a day when the server starts. Restoring a backup first backs up the current database, so a restore can be undone.</p>
+    </section>
+    <section data-topic="network" hidden>
+     <h4>Playing from another PC</h4>
+     <p>Under Manage → Server, choose this PC's network address (for example 192.168.1.20), save, and restart the server. On the other PC, set the game's eqhost.txt to that address and port 5999, and allow MultiEQ's server programs through Windows Firewall when asked.</p>
+    </section>
+    <section data-topic="trouble" hidden>
+     <h4>Troubleshooting</h4>
+     <p>When something fails, the message says what to do. Settings → Logs shows what happened; <b>Export logs for help</b> makes a .zip without passwords that you can send to whoever helps you.</p>
+     <p>Settings → Repairs can rebuild shared memory, rerun database updates and close programs left running after a crash. The original game files can be put back under Settings → Client.</p>
+    </section>
+   </article>
+  </div>
+ </form>
+</dialog>
+</body>
+</html>

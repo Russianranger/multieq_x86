@@ -1,0 +1,279 @@
+# How MultiEQ works
+
+## Pieces
+
+| Where | What |
+| --- | --- |
+| `cmd/multieq` | `MultiEQ.exe`: serves the window, opens it, ends when it closes |
+| `cmd/multieqctl` | the same launcher in a console, used by CI and for troubleshooting |
+| `cmd/packtool` | writes and checks a server pack's `manifest.json`, the DLL check, the rule catalog |
+| `internal/app` | finds the MultiEQ folder (default, portable, remembered), moves a 0.1 layout |
+| `internal/web` | the window: a page embedded in the program (`ui/`), a JSON API and server-sent events on 127.0.0.1 |
+| `internal/desktop` | the Edge app window, one launcher per folder |
+| `internal/launch` | one world: install, start and stop, the database's life, the game, the management tools |
+| `internal/rules` | gameplay rule catalog and checks |
+| `internal/pack` | manifest format |
+| `internal/ghrel`, `internal/fetch`, `internal/archive` | release lookup, verified resumable downloads, safe unzip |
+| `internal/mariadb` | the portable MariaDB instance |
+| `internal/eqemu` | server configs, boot order, ports, environment |
+| `internal/eqclient`, `internal/spellbook` | game folder preparation and the `eqgame.exe` patch |
+| `internal/procs` | hidden server processes in a job object |
+| `packaging/`, `.github/workflows/server-pack.yml` | how server packs are built |
+
+## The window
+
+`MultiEQ.exe` listens on 127.0.0.1 (a free port) and opens
+`http://127.0.0.1:<port>/#t=<token>` in a Microsoft Edge app window
+(`--app`, its own profile in `ui\`, so it does not touch the player's
+browser). Chrome is tried when Edge is missing, then the default browser.
+
+- Every API call carries the random token (`X-MultiEQ-Token`; the event
+  stream takes it as `?t=`). The token is in the address fragment, which the
+  browser never sends. Requests for any host name other than 127.0.0.1 or
+  localhost on that port, cross-site requests and other origins are refused.
+  The page allows only its own scripts and styles (Content-Security-Policy),
+  and the script sets text, never HTML.
+- The page draws everything from the state the launcher pushes as
+  server-sent events (state, progress, log lines, task results). Long tasks
+  run in the background, one at a time.
+- The folder browser is part of the page (it lists names only), because a web
+  page cannot learn a folder's path and a dialog from a background program
+  could open behind the window.
+- One launcher per folder: `run\ui.json` holds the running launcher's port
+  and token; starting MultiEQ again opens that launcher's window.
+- When the window has been closed for 8 seconds and nobody is playing, the
+  launcher stops the server and the database and exits. While the game runs
+  the server stays up, and the window can be opened again.
+
+The look follows the TRASC Android launcher: Play, Manage, Customize and
+Settings; the Controls drawer; the four themes with per-page artwork.
+
+## The database's life
+
+The portable MariaDB runs in one of two modes:
+
+| Mode | When | Stops |
+| --- | --- | --- |
+| server | while the server runs (started first, stopped last) | with the server |
+| maintenance | the server is off and an editor, a backup, a restore or an import needs it | after 2 idle minutes, or **Stop database now** |
+
+A server start takes over a database open for maintenance. The idle timer
+never stops the database while an editor query is using it.
+
+## Editors
+
+- **Gameplay rules** read `rule_sets`, the active rule set (`variables.RuleSet`,
+  else `default`) and `rule_values`; rules missing from the database show the
+  server's built-in value from `rule-catalog.json`. Every value is checked
+  (type, bounds, length) before saving; `rule_values` is backed up to
+  `backups\<db>-<time>-rules.sql.gz` and the changes are written in one
+  transaction. The server reads rules when it starts.
+- **SQL**: read mode runs one SELECT/SHOW/DESCRIBE/EXPLAIN in a read-only
+  transaction (no file access); write mode needs the server stopped and makes
+  a backup first.
+- **Players**: accounts and characters; an account's status (255 = server
+  admin) applies at its next login.
+
+## Server packs
+
+A server pack is a GitHub release of this repository tagged
+`server-<yyyymmdd>-<run>-<commit>`, holding a `manifest.json` and one zip per
+component:
+
+| Component | File | Unpacked to | Notes |
+| --- | --- | --- | --- |
+| server | `server-<v>.zip` | `server\` | programs, their DLLs (vcpkg dependencies and the Visual C++ runtime, checked by `packtool deps`), opcode files, `plugin.pl`, config examples, `rule-catalog.json` (every rule's type, default and description from `common/ruletypes.h`, written by `packtool rules`) |
+| maps | `maps-<v>.zip` | `server\maps\` | about 1 GB |
+| quests | `quests-<v>.zip` | `server\quests\` | `Release-NMS-Quests` plus `Release-NMS-Plugins` as `quests\plugins` |
+| client | `client-<v>.zip` | `runtime\client\`, then the game folder | `dinput8.dll` and `ClientFiles` |
+| addon-source | `addon-source-<v>.zip` | `runtime\addon-source\`, only when the player builds the add-on | `Release-NMS-Client` without `ClientFiles` and `SpellIcons`; optional (older packs lack it) |
+| perl | `perl-5.24.4.1.zip` | `runtime\perl\` | the Perl the server was compiled against |
+| mariadb | `mariadb-12.3.3.zip` | `runtime\mariadb\` | |
+| database | `release-peq-<date>.zip` | imported, not unpacked | only on first install |
+| symbols | `symbols-<v>.zip` | not downloaded | `.pdb` files for crash dumps |
+
+The manifest lists each file's SHA-256 and size, and its content hash: the
+SHA-256 of every file's name, size and SHA-256 inside the zip, in name order
+(`pack.ContentHash`, written by `packtool manifest`). Every pack zips its
+components afresh, so the zips of two packs never match byte for byte even
+when they hold the same files; the content hash does. The launcher downloads
+only components whose zip and content both differ from what it installed
+(for an unchanged component it only updates its record), into `cache\`, and
+resumes interrupted downloads. A component is unpacked into `.staging\` and
+then swapped in entry by entry; entries a newer version dropped are removed.
+Once the components are in place, `cache\` is emptied except for the world
+database while it waits to be imported.
+
+Server packs are published with `--latest=false`, so "latest release" always
+means the launcher and `releases/latest/download/MultiEQ.exe` stays a fixed
+link. Test packs are pre-releases; the launcher ignores them unless
+**Include test builds** is on (Manage → Updates & builds).
+
+## World folder
+
+`C:\MultiEQ\worlds\triptych` (or under `MultiEQ-data` beside the program in
+portable mode; `%LOCALAPPDATA%\MultiEQ\location.json` remembers a folder that
+is not the default):
+
+```
+settings.json    choices and generated passwords (this PC only)
+installed.json   what is installed      pack-manifest.json   the installed pack's manifest
+cache\           downloaded zips
+runtime\perl\    runtime\mariadb\    runtime\client\    runtime\addon-source\    runtime\msvc\ (the compiler, once downloaded)
+database\my.ini  database\client.cnf (root password for the tools)  database\mysql\ (databases)
+server\          programs, eqemu_config.json, login.json, rule-catalog.json, maps\, quests\, shared\, logs\, lon_data\
+backups\         release_peq-<time>-<reason>.sql.gz, rules-pending.json while a migration runs, nektulos\
+client-backup\   originals of every game file changed, and ledger.json
+client-addon\    state.json (switches, source folder, license accepted), dinput8.dll and build.json of the last build
+logs\            launcher.log, console-*.log of every server program, mariadb*.log
+exports\         log bundles made for getting help (passwords removed)
+```
+
+If `settings.json` is lost, the database password is read back from
+`database\client.cnf`. MultiEQ 0.1 kept these directly in `C:\MultiEQ` (with
+`data\` for the database) and its settings in `%LOCALAPPDATA%\MultiEQ`; they
+are moved into the world folder on the first start (renames, nothing copied).
+
+## Play, step by step
+
+1. **Game folder.** The saved one. The window asks for it before Play: it
+   lists folders found in the usual places (drive roots, Program Files, Steam,
+   the user's folders, two levels deep) and has its own folder browser.
+2. **Pack.** List releases (one unauthenticated REST call), pick the newest
+   `server-*` release, download and parse its `manifest.json` (checked against
+   GitHub's asset digest). Offline or rate-limited: use the installed pack.
+3. **Leftovers.** Programs running from the world folder (a crashed session)
+   are ended. Nothing outside the world folder is touched.
+4. **Install** changed components (free space is checked first).
+5. **Game folder prep** (before the server starts, so a wrong folder is
+   reported quickly):
+   - `eqgame.exe` gets the 1440-slot spell book patch and the 4 GB flag. The
+     server sends 1440 spell book slots; an unpatched client cannot enter the
+     world. The patch checks all 117 places it changes before changing any,
+     and refuses any other build of `eqgame.exe`.
+   - `dinput8.dll` and the UI files are copied in.
+   - String 3146 in `eqstr_us.txt` (the "XML files are not compatible" popup)
+     is blanked, because following its advice resets the custom windows.
+   Every file is backed up to `client-backup\` before its first change.
+6. **Database.** `mariadb-install-db` on first run (the generated passwords
+   are saved first); then `mariadbd` with our `my.ini` (127.0.0.1:13306 only). If the `release_peq` database is missing it is
+   imported from the pack. The import strips stray lines at the top of
+   `release-peq.sql` (release-2026-12-01 has four bare lines from a broken
+   header comment, twice, which stop `mysql < release-peq.sql` with a syntax
+   error). An existing database with characters is never dropped. The `eqemu`
+   account is created or its password reset.
+7. **Configs.** `eqemu_config.json` and `login.json` are rendered from the
+   pack's examples, keeping key order and JSON types. The login web API is
+   turned off (it listens on every network interface and nothing uses it).
+   World's console is kept on 127.0.0.1:9002: the launcher stops the server
+   through it.
+8. **Backup** of `release_peq` when the pack changed since the last boot, or
+   once a day (unless turned off). Automatic backups beyond the number to keep
+   (7) are removed; backups made with **Back up now** are not.
+9. **Migrations.** `world.exe database:updates --skip-backup` with
+   `FORCE_INTERACTIVE=1` (otherwise world waits 60 s for a y/n nobody can type
+   and quits). It runs every start and does nothing when up to date. Saved
+   gameplay rules survive it: `rule_values` is written to
+   `backups\rules-pending.json` first and put back after (the journal stays
+   until it has been applied, so a crash in between loses nothing).
+10. **Zone workers.** The `launcher` row named `trasc` gets the chosen number
+    of dynamic zones (4 by default), the same as the Android launcher.
+11. **Shared memory.** When the pack changed, migrations ran or the segments
+    are missing, `shared\` is cleared and `shared_memory.exe` rebuilds the item
+    and spell segments that zones read.
+12. **Client data.** `export_client_files.exe` writes `spells_us.txt`,
+    `dbstr_us.txt`, `SkillCaps.txt` and `BaseData.txt`, which go into the game
+    folder and its `Resources\`. `eqhost.txt` points at `127.0.0.1:5999`. The
+    Legends of Norrath card data is copied from the game to `server\lon_data`.
+13. **Boot**, in the order of the fork's `start-servers.bat`: loginserver
+    (ready when TCP 5998 accepts), world (TCP 9001), ucs, queryserv,
+    `eqlaunch trasc`. Ports owned by another program are reported by name.
+14. **Game.** `eqgame.exe patchme` from the game folder. When the last game
+    window closes the server is stopped (unless turned off); a task still
+    running (an editor query, say) is waited for first.
+
+## Stopping
+
+Like the Android launcher, the server is stopped so that every zone saves:
+
+1. `eqlaunch` is closed, so it does not start zones again.
+2. `worldshutdown now` is sent to world's console (127.0.0.1:9002; local
+   connections are admin). World tells every zone to save (`entity_list.Save()`)
+   and shut down, then exits itself.
+3. The launcher waits up to 90 seconds for world and every zone to exit, then
+   ends whatever is left, then the other server programs.
+4. MariaDB is shut down cleanly (`mariadb-admin shutdown`).
+
+Steps that must not be interrupted (stopping, restoring or importing a
+database, the database updates) offer no Cancel in the window.
+
+All server programs run hidden with their output in `logs\console-*.log`. The
+launcher puts itself in a job object with kill-on-close, so if it crashes
+every server program ends with it; the game is started outside the job.
+
+## Updating the launcher
+
+`internal/selfupdate` looks at the release GitHub marks as the latest (the
+launcher releases; server packs are published without the mark), or else
+the newest `launcher-v*` release in the list, and compares versions
+(a development build, `0.0.0-dev+<commit>`, is older than any release). The
+window checks once when it opens. **Update and restart** downloads
+`MultiEQ.exe` as `MultiEQ.exe.new` beside the running program, checks it
+against GitHub's SHA-256 of the file (or `MultiEQ.exe.sha256` from the
+release), checks that it is a 64-bit Windows program and that it prints the
+release's version when run with `-version`. Only then is the server stopped
+(when running; the game must be closed), the running program renamed to
+`MultiEQ.exe.old` (Windows allows renaming a running program, not replacing
+it) and the new one put in its place. The new program is started outside the
+launcher's job object with `-restart-after <pid>`; it waits for the old
+launcher to exit (which releases the window lock), opens its own window and
+removes `MultiEQ.exe.old`. The old window is told to close. If the new
+program cannot be started, the old one is put back.
+
+## Building the client add-on
+
+`internal/msvc` downloads a portable compiler the way Visual Studio's
+installer would, but only what one 32-bit DLL needs: it reads Microsoft's
+channel (`https://aka.ms/vs/17/release/channel`) and package list, picks the
+newest MSVC 14.x and Windows SDK, downloads the x86-hosted x86 tools, the CRT
+headers and libraries and the redistributable DLLs the tools need (VSIX files,
+unzipped) and the SDK's headers, UCRT and x86 libraries (MSIs and their cabs,
+extracted with `msiexec /a`, which installs nothing), checks every file's
+SHA-256 from the package list, and writes `toolchain.json`. The player accepts
+the Build Tools' license terms first; the window links them.
+
+`internal/addon` reads the project instead of running MSBuild:
+`eqgame_dll.vcxproj`'s Release|Win32 configuration becomes cl.exe and
+link.exe options (warning level, optimisation, runtime, packing, defines,
+include and library folders, module definition file, default libraries), with
+C++ and C files compiled in two `/MP` batches through response files. The
+switches are the `bool name = true/false;` lines of `_options.h`, with the
+comments above them as descriptions; the build works on a copy of the source
+with the player's values written in. The result must be a 32-bit DLL that
+exports `DirectInput8Create`, or it is not installed.
+
+The source is the installed pack's `addon-source` component (downloaded when
+the page first needs it) or a folder the player chooses. The DLL goes into the
+game folder through the same ledger as the other files, so Restore puts the
+original back. After each Play prepares the game folder, the player's build is
+put back over the server's copy; a build made from an older pack's source is
+rebuilt first, and if that fails the server's add-on is used and Play goes on.
+
+## Testing
+
+`go test ./...` runs everything that does not need Windows, including the
+whole pipeline against stand-in programs (`internal/launch/testdata/fakebin`,
+which also plays world's console and the database's answers) and a stand-in
+`eqgame.exe` that the spell book patch accepts. The web tests drive the API
+end to end and check that every element the script uses exists in the page. The patch is
+also checked byte for byte against the original JavaScript when Node.js is
+installed. The Windows job in CI runs the same tests on Windows and
+`MultiEQ.exe -selftest`, which loads the window in headless Edge and checks
+that the page drew the launcher's state. Every server pack is booted on a
+Windows runner before it is published; the boot test also checks that world
+saved the zones at shutdown and that the database stopped with the server, and
+then builds the client add-on from the pack's source. The add-on job of the
+launcher workflow downloads the compiler from Microsoft on a clean Windows
+runner and builds `dinput8.dll` with a changed switch, then again with the
+downloaded compiler; the stand-in programs play cl.exe and link.exe in the Go
+tests.
