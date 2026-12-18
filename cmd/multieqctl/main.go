@@ -276,6 +276,13 @@ func smokeTest(ctx context.Context, l *launch.Launcher, d time.Duration) error {
 				return fmt.Errorf("port %d stopped answering", port)
 			}
 		}
+		z, err := launch.QueryZones(eqemu.TelnetPort)
+		if err != nil {
+			return fmt.Errorf("world's console did not report its zones: %w", err)
+		}
+		if !z.Ready() {
+			return fmt.Errorf("world has no zone server ready: %+v", z)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -283,7 +290,9 @@ func smokeTest(ctx context.Context, l *launch.Launcher, d time.Duration) error {
 		}
 	}
 	zones, _ := procs.List([]string{"zone.exe"})
-	fmt.Printf("%d zone processes running.\n", len(zones))
+	z, _ := launch.QueryZones(eqemu.TelnetPort)
+	fmt.Printf("%d zone processes running; world reports %d zone servers online (%d static, %d booted, %d available).\n",
+		len(zones), z.Online, z.Static, z.Booted, z.Available)
 	return nil
 }
 

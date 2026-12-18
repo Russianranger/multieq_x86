@@ -92,13 +92,14 @@ function sentence(t) {
 
 // ---- notices and dialogs --------------------------------------------------
 let noticeTimer = 0;
-function notice(text, error = false) {
+function notice(text, error = false, warn = false) {
   const n = $('notice');
   clearTimeout(noticeTimer);
   clear(n).append(el('span', {text}), el('button', {type: 'button', class: 'quiet', 'aria-label': 'Dismiss', text: '✕', onclick: () => { n.hidden = true; }}));
   n.classList.toggle('error', error);
+  n.classList.toggle('warn', warn && !error);
   n.hidden = false;
-  if (!error) noticeTimer = setTimeout(() => { n.hidden = true; }, 15000);
+  if (!error && !warn) noticeTimer = setTimeout(() => { n.hidden = true; }, 15000);
 }
 const fail = e => notice(e.message || String(e), true);
 
@@ -114,10 +115,20 @@ function confirmDialog(title, text, ok = 'Continue', danger = false, link = null
 }
 
 // Runs a background task and reports that it started; the result arrives as an event.
+// Buttons are disabled at the click, so a double click starts one task.
+let posting = false;
 async function task(path, payload, confirmText) {
+  if (posting || busy) return false;
   if (confirmText && !(await confirmDialog(confirmText[0], confirmText[1], confirmText[2] || 'Continue', confirmText[3]))) return false;
-  try { await post(path, payload); return true; } catch (e) { fail(e); return false; }
+  if (posting || busy) return false;
+  posting = true;
+  const before = S;
+  if (S) applyState({...S, activity: {...S.activity, busy: true, title: 'Starting', status: '', done: -1, cancelable: false}});
+  try { await post(path, payload); return true; }
+  catch (e) { if (before && S && S.activity.title === 'Starting') applyState(before); fail(e); return false; }
+  finally { posting = false; }
 }
+const gameOpen = () => !!(S && S.snapshot.client.running > 0);
 
 // ---- folder and file browser ----------------------------------------------
 const browser = {mode: 'folder', resolve: null, path: '', listing: null, chosen: ''};
@@ -297,7 +308,8 @@ function renderBadges(s) {
   const [dbText, dbSt] = dbState(s);
   badge('db-badge', 'Database', dbText, dbSt);
   const sv = s.server.state;
-  badge('server-badge', 'Server', serverWords[sv] || sv, sv === 'running' ? 'running' : (sv === 'stopped' ? 'stopped' : 'busy'));
+  if (sv === 'running' && s.server.critical) badge('server-badge', 'Server', 'Needs a restart', 'error');
+  else badge('server-badge', 'Server', serverWords[sv] || sv, sv === 'running' ? 'running' : (sv === 'stopped' ? 'stopped' : 'busy'));
   badge('client-badge', 'Client', s.client.running ? 'Running' : 'Not running', s.client.running ? 'running' : 'stopped');
   $('controls-toggle').classList.toggle('services-on', sv !== 'stopped' || s.client.running > 0);
   let status = 'The server is stopped. Nothing is running in the background.';
@@ -314,17 +326,24 @@ function renderBadges(s) {
   $('ctl-client-stop').disabled = !s.client.running;
 }
 $('ctl-server-start').addEventListener('click', () => task('/api/server/start'));
-$('ctl-server-restart').addEventListener('click', () => task('/api/server/restart'));
+$('ctl-server-restart').addEventListener('click', () => serverAction('restart'));
 $('ctl-server-stop').addEventListener('click', () => stopServer());
 $('ctl-client-start').addEventListener('click', () => task('/api/client/start'));
 $('ctl-client-stop').addEventListener('click', async () => {
   if (!(await confirmDialog('Close EverQuest?', 'The game closes without logging out; your character is saved where it was last saved.', 'Close the game', true))) return;
   try { await post('/api/client/stop'); } catch (e) { fail(e); }
 });
-function stopServer() {
-  const playing = S && S.snapshot.client.running > 0;
-  return task('/api/server/stop', {}, playing ? ['Stop the server?', 'EverQuest is still open; players will be disconnected. Zones save before the server stops.', 'Stop server', true] : null);
+// Stop and restart ask first while EverQuest is open; the launcher checks
+// again when it starts and refuses if a game opened after the question.
+function serverAction(kind) {
+  const playing = gameOpen();
+  const ask = {
+    stop: ['Stop the server?', 'EverQuest is still open and will be disconnected. Zones save before the server stops, but camping out in the game first is safest.', 'Stop server'],
+    restart: ['Restart the server?', 'EverQuest is still open and will be disconnected while the server restarts. Camping out in the game first is safest.', 'Restart server'],
+  }[kind];
+  return task('/api/server/' + kind, {force: playing}, playing ? [...ask, true] : null);
 }
+const stopServer = () => serverAction('stop');
 
 // ---- Play ---------------------------------------------------------------------
 function readiness(s) {
@@ -366,7 +385,17 @@ function renderPlay(st) {
   const s = st.snapshot, a = st.activity, c = s.client, sv = s.server.state;
   const gameOK = c.valid && c.rof2;
   let title, text, primary = 'Play Triptych', action = 'play', secondary = null, folder = false;
-  if (!c.dir || !c.valid) {
+  if (s.worldProblem && sv !== 'running') {
+    title = 'Your world needs attention';
+    text = s.worldProblem === 'damaged'
+      ? 'MultiEQ found your world but could not open it: its database folder is incomplete. Nothing was deleted. Restore a backup to continue; the damaged folder is kept aside.'
+      : 'Your world\'s database is missing, although one was set up. Nothing was replaced. Restore a backup, or start a new world if you have none.';
+    primary = 'Review backups'; action = 'backups'; secondary = 'newworld';
+  } else if (sv === 'running' && s.server.critical) {
+    title = 'The server has a problem';
+    text = s.server.problem;
+    primary = 'Restart server'; action = 'restart'; secondary = 'stop';
+  } else if (!c.dir || !c.valid) {
     title = 'Choose your EverQuest folder';
     text = c.dir ? sentence(c.problem) : 'MultiEQ needs the folder with eqgame.exe from EverQuest Rain of Fear 2. Pick one it found, or browse to it.';
     folder = true; primary = null;
@@ -380,7 +409,8 @@ function renderPlay(st) {
     primary = 'Return to game'; action = 'focus'; secondary = 'stop';
   } else if (sv === 'running') {
     title = 'The server is running';
-    text = 'Open EverQuest to play. Players on other PCs connect to ' + s.server.endpoint + '.';
+    const remote = s.server.endpoint && !/^(127\.|localhost|\[?::1)/.test(s.server.endpoint);
+    text = 'Open EverQuest to play.' + (remote ? ' Players on other PCs connect to ' + s.server.endpoint + '.' : '');
     primary = 'Play Triptych'; action = 'client'; secondary = 'stop';
   } else if (!s.pack.installed) {
     title = 'Set up Triptych';
@@ -390,6 +420,7 @@ function renderPlay(st) {
     title = 'Your next adventure.';
     text = 'Play starts the server and its database, then opens EverQuest.' + (s.settings.stopWithGame ? ' When you leave the game, they stop again.' : '');
   }
+  if (sv === 'running' && s.server.problem && !s.server.critical) text += ' ' + s.server.problem;
   if (a.busy) { title = a.title + '…'; text = a.status || 'Working…'; }
   set('play-title', title);
   set('play-text', text);
@@ -398,7 +429,9 @@ function renderPlay(st) {
   if (primary) { btn.textContent = primary; btn.dataset.action = action; btn.classList.toggle('return', action === 'focus'); }
   btn.disabled = a.busy && action !== 'focus';
   const sec = $('play-secondary');
-  show(sec, secondary === 'stop');
+  show(sec, !!secondary);
+  sec.dataset.action = secondary || '';
+  set('play-secondary', secondary === 'newworld' ? 'Start a new world' : 'Stop server');
   sec.disabled = a.busy;
   show('play-folder', folder);
   if (folder && !candidatesLoaded) { candidatesLoaded = true; loadCandidates('play-candidates'); }
@@ -423,9 +456,17 @@ $('play-primary').addEventListener('click', async () => {
   if (action === 'focus') {
     try { const r = await post('/api/client/focus'); if (!r.focused) notice('The game window could not be brought to the front; use the taskbar.'); } catch (e) { fail(e); }
   } else if (action === 'client') task('/api/client/start');
+  else if (action === 'restart') serverAction('restart');
+  else if (action === 'backups') go('manage', 'files');
   else task('/api/play');
 });
-$('play-secondary').addEventListener('click', () => stopServer());
+$('play-secondary').addEventListener('click', () => {
+  if ($('play-secondary').dataset.action === 'newworld') startNewWorld();
+  else stopServer();
+});
+function startNewWorld() {
+  task('/api/world/new', {}, ['Start a new world?', 'MultiEQ forgets the missing or damaged world and loads a fresh starter world at the next start: characters from the old world are not in it. A damaged database folder is kept aside, and your backups stay in Manage → Backups. Restore a backup instead if you have one.', 'Start a new world', true]);
+}
 $('play-folder-browse').addEventListener('click', async () => {
   const dir = await openBrowser('folder', 'Choose the EverQuest folder', S && S.snapshot.client.dir);
   if (dir) { $('play-folder-input').value = dir; useFolder(dir); }
@@ -455,11 +496,18 @@ $('import-browse').addEventListener('click', async () => {
   const f = await openBrowser('file', 'Choose a database file', '');
   if (f) $('import-path').value = f;
 });
-$('import-run').addEventListener('click', () => {
+$('import-run').addEventListener('click', async () => {
   const path = $('import-path').value.trim();
   if (!path) { notice('Choose a database file first.', true); return; }
+  if (busy || posting) return;
   const replace = $('import-replace').checked;
-  task('/api/db/import', {path, replace}, ['Import this database?', (replace ? 'The current world database is backed up and then replaced by ' : 'The world database is loaded from ') + path + '.', 'Import', replace]);
+  notice('Reading ' + path + ' through first…');
+  let info;
+  try { info = await post('/api/db/inspect', {path}); } catch (e) { fail(e); return; }
+  $('notice').hidden = true;
+  const incoming = info.file + ' has ' + info.tables + ' tables and about ' + plural(info.characters, 'character') + '.';
+  const now = info.current >= 0 ? ' Your world has ' + plural(info.current, 'character') + ' now.' : '';
+  task('/api/db/import', {path, replace}, ['Import this database?', incoming + now + (replace ? ' The current world is backed up first and put back if the import fails.' : ''), 'Import', replace]);
 });
 
 // ---- Manage → Server -------------------------------------------------------------
@@ -469,7 +517,10 @@ function renderServer(s) {
   tag.textContent = serverWords[sv.state] || sv.state;
   tag.className = 'tag' + (sv.state === 'running' ? ' done' : '');
   set('server-since', sv.state === 'running' ? 'UP ' + since(sv.since).toUpperCase() : '');
-  set('server-text', sv.state === 'running' ? `${plural(sv.zones, 'zone')} running. Players connect to ${sv.endpoint}.` : 'The server and its database are stopped.');
+  let text = sv.state === 'running' ? `${plural(sv.zones, 'zone')} running. Players connect to ${sv.endpoint}.` : 'The server and its database are stopped.';
+  if (sv.state === 'running' && sv.problem) text = sv.problem + ' ' + text;
+  set('server-text', text);
+  $('server-text').classList.toggle('problem', !!(sv.state === 'running' && sv.critical));
   const procs = clear($('server-processes'));
   for (const p of sv.processes || []) {
     procs.append(el('div', {class: 'process'}, el('b', {text: p.name}), el('span', {class: p.running ? '' : 'failed', text: p.running ? 'PID ' + p.pid : 'exited ' + p.exit})));
@@ -497,10 +548,10 @@ function renderServer(s) {
 }
 $('address-select').addEventListener('change', () => { $('address-custom').hidden = $('address-select').value !== 'other'; });
 $('server-start').addEventListener('click', () => task('/api/server/start'));
-$('server-restart').addEventListener('click', () => task('/api/server/restart'));
+$('server-restart').addEventListener('click', () => serverAction('restart'));
 $('server-stop').addEventListener('click', () => stopServer());
-$('server-pending-restart').addEventListener('click', () => task('/api/server/restart'));
-$('rules-restart').addEventListener('click', () => task('/api/server/restart'));
+$('server-pending-restart').addEventListener('click', () => serverAction('restart'));
+$('rules-restart').addEventListener('click', () => serverAction('restart'));
 async function saveSettings(change, done) {
   try { await post('/api/settings', change); notice(done); } catch (e) { fail(e); }
 }
@@ -542,7 +593,10 @@ $('update-check').addEventListener('click', async () => {
   try { const u = await post('/api/update/check'); if (u.error) notice('The update check failed: ' + u.error, true); else notice(u.newer ? 'Update ' + u.available + ' is available.' : 'The server is up to date.'); } catch (e) { fail(e); }
   b.disabled = false; b.textContent = 'Check for updates';
 });
-$('update-install').addEventListener('click', () => task('/api/update/install', {}, ['Install the update?', 'The server stops if it is running, the database is backed up, the new files are installed and the server starts again.', 'Install update']));
+$('update-install').addEventListener('click', () => {
+  const playing = gameOpen();
+  task('/api/update/install', {force: playing}, ['Install the update?', (playing ? 'EverQuest is still open and will be disconnected. ' : '') + 'The server stops if it is running, the database is backed up, the new files are installed and the server starts again.', 'Install update', playing]);
+});
 $('pack-install').addEventListener('click', () => task('/api/pack/install', {}, ['Check and repair the server files?', 'Missing or damaged server files are downloaded again. The database is not touched.', 'Repair']));
 $('test-builds').addEventListener('change', () => saveSettings({testBuilds: $('test-builds').checked}, $('test-builds').checked ? 'Test builds are included in update checks.' : 'Only regular releases are used.'));
 
@@ -572,16 +626,29 @@ async function loadBackups() {
       tb.append(el('tr', {},
         el('td', {text: b.name}), el('td', {text: reasonText(b.reason)}), el('td', {text: when(b.time)}), el('td', {class: 'num', text: bytes(b.size)}),
         el('td', {class: 'num'},
-          el('button', {type: 'button', class: 'secondary', text: 'Restore', 'data-needs-idle': true, disabled: busy, onclick: () => task('/api/backups/restore', {name: b.name},
-            ['Restore this backup?', (b.partial ? 'Only the gameplay rules are put back from ' : 'The world database is replaced by ') + b.name + '. ' + (b.partial ? '' : 'The current database is backed up first, so this can be undone. ') + 'The server must be stopped.', 'Restore', true])}),
+          el('button', {type: 'button', class: 'secondary', text: 'Restore', 'data-needs-idle': true, disabled: busy, onclick: () => restoreBackup(b)}),
           ' ',
-          el('button', {type: 'button', class: 'quiet', text: 'Delete', onclick: async () => {
+          el('button', {type: 'button', class: 'quiet', text: 'Delete', 'data-needs-idle': true, disabled: busy, onclick: async () => {
             if (!(await confirmDialog('Delete this backup?', b.name + ' will be deleted for good.', 'Delete', true))) return;
             try { await post('/api/backups/delete', {name: b.name}); loadBackups(); } catch (e) { fail(e); }
           }}))));
     }
     if (!res.backups.length) tb.append(el('tr', {}, el('td', {colspan: '5', text: 'No backups yet. The first one is made when the server first updates its database.'})));
   } catch (e) { fail(e); }
+}
+// Restoring reads the backup through first and says what it holds.
+async function restoreBackup(b) {
+  if (busy || posting) return;
+  notice('Reading ' + b.name + ' through first…');
+  let info;
+  try { info = await post('/api/backups/inspect', {name: b.name}); } catch (e) { fail(e); return; }
+  $('notice').hidden = true;
+  const damaged = S && S.snapshot.worldProblem === 'damaged';
+  const text = b.partial
+    ? 'Only the gameplay rules are put back from ' + b.name + '.'
+    : 'Your world' + (info.current >= 0 ? ' (' + plural(info.current, 'character') + ' now)' : '') + ' is replaced by the backup from ' + when(b.time) + ', which has about ' + plural(info.characters, 'character') + '.' +
+      (damaged ? ' The damaged database folder is kept aside.' : ' The current world is backed up first, so this can be undone.');
+  task('/api/backups/restore', {name: b.name}, ['Restore this backup?', text + ' The server must be stopped.', 'Restore', true]);
 }
 $('backup-now').addEventListener('click', () => task('/api/backups/now'));
 $('daily-backup').addEventListener('change', () => saveSettings({dailyBackup: $('daily-backup').checked}, $('daily-backup').checked ? 'A backup is made once a day when the server starts.' : 'Daily backups are off.'));
@@ -1118,13 +1185,21 @@ $('logs-clean').addEventListener('click', async () => {
 // ---- Settings → Theme --------------------------------------------------------------------------------------
 const themeKey = 'multieq.launcher.theme';
 const themeNames = {default: 'Default', necromancer: 'Necromancer', monk: 'Monk', '1999': '1999'};
+// The theme is kept in the launcher's settings (the window's address changes
+// at every start, and with it the browser's storage); the browser's copy only
+// avoids a flash of the default theme while the window opens.
 function applyTheme(value, persist) {
   const theme = Object.prototype.hasOwnProperty.call(themeNames, value) ? value : 'default';
-  let saved = true;
-  if (persist) { try { localStorage.setItem(themeKey, theme); } catch { saved = false; } }
+  try { localStorage.setItem(themeKey, theme); } catch {}
   body.dataset.launcherTheme = theme;
   $('launcher-theme').value = theme;
-  set('launcher-theme-status', themeNames[theme] + ' theme.' + (saved ? '' : ' It lasts until this window closes.'));
+  set('launcher-theme-status', themeNames[theme] + ' theme.');
+  if (persist) savePrefs({theme}).catch(e => set('launcher-theme-status', themeNames[theme] + ' theme. It could not be saved: ' + e.message));
+}
+function savePrefs(change) {
+  const prefs = {...((S && S.prefs) || {}), ...change};
+  if (S) S.prefs = prefs;
+  return post('/api/ui/prefs', prefs);
 }
 let savedTheme = 'default';
 try { savedTheme = localStorage.getItem(themeKey) || 'default'; } catch {}
@@ -1152,7 +1227,7 @@ function onTab(tab) {
 function leaveWelcome() {
   body.classList.remove('first-visit');
   show('welcome', false);
-  try { localStorage.setItem('multieq.welcomed', '1'); } catch {}
+  if (S && !(S.prefs && S.prefs.welcomed)) savePrefs({welcomed: true}).catch(() => {});
 }
 $('welcome-start').addEventListener('click', () => { leaveWelcome(); go('play'); });
 
@@ -1160,18 +1235,26 @@ $('welcome-start').addEventListener('click', () => { leaveWelcome(); go('play');
 let es = null;
 let lastResult = 0;
 let restarting = false;
+function showResult(r) {
+  notice(r.message || (r.ok ? r.title + ': done.' : r.title + ' failed.'), !r.ok, !!r.warn);
+  post('/api/result/ack', {seq: r.seq}).catch(() => {});
+}
 function connect() {
   es = new EventSource('/api/events?t=' + encodeURIComponent(token));
   es.addEventListener('state', e => {
     show('offline', false);
     const st = JSON.parse(e.data);
     if (S === null) {
-      let welcomed = false;
-      try { welcomed = localStorage.getItem('multieq.welcomed') === '1'; } catch {}
-      if (!welcomed && !st.snapshot.pack.installed) { body.classList.add('first-visit'); show('welcome', true); }
-      if (st.result) lastResult = st.result.seq;
+      const prefs = st.prefs || {};
+      if (prefs.theme && prefs.theme !== body.dataset.launcherTheme) applyTheme(prefs.theme, false);
+      if (!prefs.welcomed && !st.snapshot.pack.installed) { body.classList.add('first-visit'); show('welcome', true); }
       catchUpLog();
       applyState(st);
+      // A task that ended while no window was open: show a failure or a warning once.
+      if (st.result) {
+        lastResult = st.result.seq;
+        if (st.result.seq > (st.resultAcked || 0) && (!st.result.ok || st.result.warn)) showResult(st.result);
+      }
       if (selfTest) post('/api/selftest', {title: $('play-title').textContent, errors: pageErrors}).catch(() => {});
       return;
     }
@@ -1198,7 +1281,7 @@ function connect() {
     const r = JSON.parse(e.data);
     if (r.seq <= lastResult) return;
     lastResult = r.seq;
-    notice(r.message || (r.ok ? r.title + ': done.' : r.title + ' failed.'), !r.ok);
+    showResult(r);
     if (/back ?up|restore|import|update/i.test(r.title) && body.dataset.scene === 'files') loadBackups();
     if (body.dataset.scene === 'addon') loadAddon();
   });

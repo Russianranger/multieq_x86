@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,34 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/pack"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
+
+// World problems stop Play instead of replacing anything.
+const (
+	// WorldDamaged: the database folder has files but not MariaDB's own
+	// tables, so the world in it cannot be opened.
+	WorldDamaged = "damaged"
+	// WorldMissing: a world was set up, but its database is gone.
+	WorldMissing = "missing"
+)
+
+var (
+	ErrWorldDamaged = errors.New("MultiEQ couldn't open your existing world: its database folder is incomplete (MariaDB's own tables are missing). Nothing was deleted. Restore a backup under Manage → Backups (the damaged folder is kept aside), or get help")
+	ErrWorldMissing = errors.New("your world's database is missing, although one was set up. Nothing was replaced. Restore a backup under Manage → Backups, or start a new world under Manage → Database")
+)
+
+// WorldProblem is WorldDamaged, WorldMissing or "".
+func (l *Launcher) WorldProblem() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.worldProblem
+}
+
+func (l *Launcher) setWorldProblem(p string) {
+	l.mu.Lock()
+	l.worldProblem = p
+	l.mu.Unlock()
+	l.changed()
+}
 
 func (l *Launcher) dbInstance() *mariadb.Instance {
 	l.mu.Lock()
@@ -68,7 +97,27 @@ func (l *Launcher) startDatabase(ctx context.Context, mode string) error {
 		if err := l.saveSettings(); err != nil {
 			return fmt.Errorf("saving the settings: %w", err)
 		}
-		if err := db.Initialize(ctx); err != nil {
+		err := db.Initialize(ctx)
+		if errors.Is(err, mariadb.ErrDamaged) && l.unfinishedFirstSetup(db) {
+			// An earlier version left a first setup half made: there is no
+			// world in it, but it is moved aside rather than deleted.
+			kept, merr := setAside(db.DataDir, "unfinished")
+			if merr != nil {
+				return merr
+			}
+			l.logf("Moved an unfinished database setup aside to %s.", kept)
+			err = db.Initialize(ctx)
+		}
+		if errors.Is(err, mariadb.ErrDamaged) {
+			l.setWorldProblem(WorldDamaged)
+			held := "no database of its own"
+			if dbs := db.UserDatabases(); len(dbs) > 0 {
+				held = strings.Join(dbs, ", ")
+			}
+			l.logf("The database folder %s has files but not MariaDB's own tables (it holds %s). Nothing was deleted.", db.DataDir, held)
+			return ErrWorldDamaged
+		}
+		if err != nil {
 			return err
 		}
 		l.installed.DatabaseInitialized = true
@@ -155,8 +204,8 @@ func (l *Launcher) idleStop() {
 	l.mu.Unlock()
 }
 
-// stopDatabase shuts MariaDB down cleanly.
-func (l *Launcher) stopDatabase(ctx context.Context) {
+// stopDatabase shuts MariaDB down cleanly and reports whether it could.
+func (l *Launcher) stopDatabase(ctx context.Context) error {
 	l.mu.Lock()
 	db := l.db
 	if l.dbIdle != nil {
@@ -166,13 +215,15 @@ func (l *Launcher) stopDatabase(ctx context.Context) {
 	l.dbMode = ""
 	l.dbIdleAt = time.Time{}
 	l.mu.Unlock()
+	var err error
 	if db != nil && db.Running() {
 		l.status("Stopping the database")
-		if err := db.Stop(ctx); err != nil {
+		if err = db.Stop(ctx); err != nil {
 			l.logf("%v", err)
 		}
 	}
 	l.changed()
+	return err
 }
 
 // CloseDatabase stops a database that runs for maintenance.
@@ -260,6 +311,12 @@ func (l *Launcher) prepareWorldDatabase(ctx context.Context, m *pack.Manifest) (
 			}
 			exists = false
 		}
+	}
+	if !exists && l.installed.DatabaseImported {
+		// A world was set up and is gone: never put the starter world in its
+		// place without being asked.
+		l.setWorldProblem(WorldMissing)
+		return false, ErrWorldMissing
 	}
 	if !exists {
 		if l.dbZip == "" {
@@ -352,7 +409,9 @@ func (l *Launcher) importDump(ctx context.Context, db *mariadb.Instance, path, n
 }
 
 // ImportDatabaseFile replaces the world database with a full dump the user
-// chose (.sql, .sql.gz or .zip). The current database is backed up first.
+// chose (.sql, .sql.gz or .zip). The file is read through and checked before
+// anything changes; the current world is backed up first and put back if the
+// import fails.
 func (l *Launcher) ImportDatabaseFile(ctx context.Context, path string, replace bool) error {
 	return l.Do(ctx, "Importing a database", func(ctx context.Context) error {
 		if l.ServersRunning() {
@@ -364,6 +423,11 @@ func (l *Launcher) ImportDatabaseFile(ctx context.Context, path string, replace 
 		if err := l.preparePack(ctx); err != nil {
 			return err
 		}
+		l.status("Checking " + filepath.Base(path))
+		info, err := inspectDump(ctx, path, l.worldDB(), false)
+		if err != nil {
+			return err
+		}
 		if err := l.startDatabase(ctx, DBMaintenance); err != nil {
 			return err
 		}
@@ -373,31 +437,72 @@ func (l *Launcher) ImportDatabaseFile(ctx context.Context, path string, replace 
 		if err != nil {
 			return err
 		}
+		before := ""
 		if exists {
 			if !replace {
 				return errors.New("a world database already exists; tick \"Replace the existing world database\" to replace it (it is backed up first)")
 			}
-			if _, err := l.backup(ctx, "before-import", "Backing up the current database"); err != nil {
+			if before, err = l.backup(ctx, "before-import", "Backing up the current database"); err != nil {
 				return err
 			}
-			if err := db.DropSchema(ctx, name); err != nil {
+		}
+		ictx, done := l.uninterrupted(ctx)
+		defer done()
+		if exists {
+			if err := db.DropSchema(ictx, name); err != nil {
 				return err
 			}
 		}
 		l.status("Importing " + filepath.Base(path))
-		ictx, done := l.uninterrupted(ctx)
-		err = l.importDump(ictx, db, path, name)
-		done()
-		if err != nil {
-			return err
+		if err := l.importUserDump(ictx, db, path, name, info); err != nil {
+			l.logf("The import failed: %v", err)
+			db.DropSchema(ictx, name)
+			if before == "" {
+				return fmt.Errorf("the import failed: %w", err)
+			}
+			l.status("Putting your previous world back")
+			if rerr := db.Restore(ictx, filepath.Join(l.Paths.Backups(), before), l.progress); rerr != nil {
+				l.setWorldProblem(WorldMissing)
+				return fmt.Errorf("the import failed (%v), and putting your previous world back failed too (%v); restore %s under Manage → Backups", err, rerr, before)
+			}
+			return fmt.Errorf("the import failed (%v); your previous world was put back", err)
 		}
 		l.installed.DatabaseImported = true
 		l.installed.DatabaseImportedFrom = "file " + filepath.Base(path)
+		l.invalidateWorldData()
 		if err := l.saveInstalled(); err != nil {
 			return err
 		}
+		l.setWorldProblem("")
+		l.logf("Imported %s (%d tables, about %d characters).", info.File, info.Tables, info.Characters)
 		return db.EnsureUser(ctx, "eqemu", l.Settings.Secrets.DBPassword)
 	})
+}
+
+// importUserDump loads a checked database file. A file that does not name
+// its database is loaded into the world's.
+func (l *Launcher) importUserDump(ctx context.Context, db *mariadb.Instance, path, name string, info DumpInfo) error {
+	rc, err := openSQL(path)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	var r io.Reader = rc
+	if len(info.Databases) == 0 {
+		r = io.MultiReader(strings.NewReader("CREATE DATABASE IF NOT EXISTS `"+name+"`;\nUSE `"+name+"`;\n"), rc)
+	}
+	if err := db.Import(ctx, r, info.Bytes, l.progress); err != nil {
+		return err
+	}
+	count, err := db.TableCount(ctx, name)
+	if err != nil {
+		return err
+	}
+	if count < minWorldTables {
+		return fmt.Errorf("it created only %d tables in %s", count, name)
+	}
+	l.progress(-1, 0)
+	return nil
 }
 
 // Backup is one database backup file.
@@ -454,8 +559,9 @@ func (l *Launcher) backupFiles() ([]string, error) {
 	return names, nil
 }
 
-// backup dumps the world database to backups\.
-func (l *Launcher) backup(ctx context.Context, reason, status string) (string, error) {
+// backup dumps the world database to backups\. Backups named in protect are
+// never pruned by it.
+func (l *Launcher) backup(ctx context.Context, reason, status string, protect ...string) (string, error) {
 	l.status(status)
 	l.progress(0, 0)
 	name := fmt.Sprintf("%s-%s-%s.sql.gz", l.worldDB(), time.Now().Format("20060102-150405"), safeName(reason))
@@ -466,13 +572,19 @@ func (l *Launcher) backup(ctx context.Context, reason, status string) (string, e
 	l.installed.LastBackupAt = time.Now()
 	_ = l.saveInstalled()
 	l.logf("Database backup saved: %s", name)
-	l.pruneBackups()
+	l.pruneBackups(append(protect, name)...)
 	return name, nil
 }
 
-// pruneBackups keeps the newest automatic backups; backups made by hand
-// ("manual") are never removed automatically.
-func (l *Launcher) pruneBackups() {
+// keepRulesBackups is how many saved-rules backups are kept; they are small
+// and do not count against the full backups.
+const keepRulesBackups = 30
+
+// pruneBackups keeps the newest automatic backups. Backups made by hand
+// ("manual"), the ones named in protect (a backup being restored, say) and
+// files it does not recognise are never removed; saved-rules backups have a
+// quota of their own.
+func (l *Launcher) pruneBackups(protect ...string) {
 	keep := l.Settings.KeepBackups
 	if keep <= 0 {
 		keep = state.DefaultKeepBackups
@@ -481,13 +593,17 @@ func (l *Launcher) pruneBackups() {
 	if err != nil {
 		return
 	}
-	n := 0
+	full, rules := 0, 0
 	for _, b := range all {
-		if b.Reason == "manual" {
+		if b.Reason == "manual" || slices.Contains(protect, b.Name) {
 			continue
 		}
-		n++
-		if n > keep {
+		n, limit := &full, keep
+		if b.Partial {
+			n, limit = &rules, keepRulesBackups
+		}
+		*n++
+		if *n > limit {
 			os.Remove(filepath.Join(l.Paths.Backups(), b.Name))
 		}
 	}
@@ -508,54 +624,202 @@ func (l *Launcher) BackupNow(ctx context.Context) (string, error) {
 }
 
 // RestoreBackup replaces the world database with a backup. The server must be
-// stopped; the current database is backed up first.
+// stopped. The backup is read through first; the current world is backed up
+// before it is replaced, and that never prunes the backup being restored.
+// When the database folder is damaged, it is kept aside and a new one is
+// built from the backup.
 func (l *Launcher) RestoreBackup(ctx context.Context, name string) error {
 	return l.Do(ctx, "Restoring a backup", func(ctx context.Context) error {
 		if l.ServersRunning() {
 			return errors.New("stop the server before restoring a backup")
 		}
-		if !backupName.MatchString(name) || strings.ContainsAny(name, `/\`) {
-			return errors.New("unknown backup")
-		}
-		src := filepath.Join(l.Paths.Backups(), name)
-		if _, err := os.Stat(src); err != nil {
+		src, err := l.backupPath(name)
+		if err != nil {
 			return err
 		}
+		partial := strings.Contains(name, "-rules")
+		l.status("Checking " + name)
+		if _, err := inspectDump(ctx, src, l.worldDB(), partial); err != nil {
+			return err
+		}
+		rebuilt := false
 		if err := l.maintenanceDB(ctx); err != nil {
-			return err
+			if !errors.Is(err, ErrWorldDamaged) || partial {
+				return err
+			}
+			kept, err := setAside(l.dbInstance().DataDir, "damaged")
+			if err != nil {
+				return err
+			}
+			l.logf("Kept the damaged database folder as %s; building a new one from %s.", kept, name)
+			if err := l.maintenanceDB(ctx); err != nil {
+				return err
+			}
+			rebuilt = true
 		}
 		defer l.stopDatabase(context.Background())
-		partial := strings.Contains(name, "-rules")
-		if !partial {
-			if _, err := l.backup(ctx, "before-restore", "Backing up the current database first"); err != nil {
+		db := l.dbInstance()
+		if !partial && !rebuilt {
+			exists, err := db.SchemaExists(ctx, l.worldDB())
+			if err != nil {
 				return err
+			}
+			if exists {
+				if _, err := l.backup(ctx, "before-restore", "Backing up the current database first", name); err != nil {
+					return err
+				}
 			}
 		}
 		l.status("Restoring " + name)
 		rctx, done := l.uninterrupted(ctx)
-		err := l.dbInstance().Restore(rctx, src, l.progress)
+		err = db.Restore(rctx, src, l.progress)
 		done()
 		if err != nil {
 			return err
 		}
-		l.installed.DatabaseImported = true
+		if !partial {
+			l.installed.DatabaseImported = true
+			l.invalidateWorldData()
+		}
 		l.installed.LastBootedPack = "" // run the database updates check at the next start
 		if err := l.saveInstalled(); err != nil {
 			return err
 		}
+		l.setWorldProblem("")
 		l.logf("Restored %s.", name)
 		return nil
 	})
 }
 
-// DeleteBackup removes a backup file.
-func (l *Launcher) DeleteBackup(name string) error {
-	if !backupName.MatchString(name) || strings.ContainsAny(name, `/\`) {
-		return errors.New("unknown backup")
+// InspectBackup reads a backup through and counts what it holds, for the
+// window to show before restoring it.
+func (l *Launcher) InspectBackup(ctx context.Context, name string) (DumpInfo, error) {
+	src, err := l.backupPath(name)
+	if err != nil {
+		return DumpInfo{}, err
 	}
-	err := os.Remove(filepath.Join(l.Paths.Backups(), name))
-	l.changed()
-	return err
+	info, err := inspectDump(ctx, src, l.worldDB(), strings.Contains(name, "-rules"))
+	info.Current = l.currentCharacters(ctx)
+	return info, err
+}
+
+// InspectDatabaseFile reads a database file through, for the window to show
+// before importing it.
+func (l *Launcher) InspectDatabaseFile(ctx context.Context, path string) (DumpInfo, error) {
+	info, err := inspectDump(ctx, path, l.worldDB(), false)
+	info.Current = l.currentCharacters(ctx)
+	return info, err
+}
+
+// currentCharacters counts the world's characters when the database can be
+// reached without disturbing a task; -1 otherwise.
+func (l *Launcher) currentCharacters(ctx context.Context) int {
+	// This runs outside tasks, so it reads the record from disk rather than
+	// the copy tasks change.
+	in, err := state.LoadInstalled(l.Paths.InstalledFile())
+	if err != nil || !in.DatabaseImported || l.WorldProblem() != "" {
+		return -1
+	}
+	n := int64(-1)
+	err = l.WithDB(ctx, func(db *mariadb.Instance, name string) error {
+		var err error
+		n, err = db.RowCount(ctx, name, "character_data")
+		return err
+	})
+	if err != nil || n < 0 {
+		return -1
+	}
+	return int(n)
+}
+
+func (l *Launcher) backupPath(name string) (string, error) {
+	if !backupName.MatchString(name) || strings.ContainsAny(name, `/\`) {
+		return "", errors.New("unknown backup")
+	}
+	src := filepath.Join(l.Paths.Backups(), name)
+	if _, err := os.Stat(src); err != nil {
+		return "", fmt.Errorf("the backup %s is gone", name)
+	}
+	return src, nil
+}
+
+// invalidateWorldData makes the next start rebuild what is made from the
+// world database: the shared item and spell data, the game's spell files and
+// the database updates check.
+func (l *Launcher) invalidateWorldData() {
+	l.installed.LastBootedPack = ""
+	l.installed.Client.ExportedFor = ""
+}
+
+// DeleteBackup removes a backup file. It waits for no task: while a backup,
+// restore or import runs it is refused.
+func (l *Launcher) DeleteBackup(ctx context.Context, name string) error {
+	return l.Do(ctx, "Deleting a backup", func(context.Context) error {
+		if !backupName.MatchString(name) || strings.ContainsAny(name, `/\`) {
+			return errors.New("unknown backup")
+		}
+		err := os.Remove(filepath.Join(l.Paths.Backups(), name))
+		l.changed()
+		return err
+	})
+}
+
+// StartNewWorld forgets a world whose database is missing or damaged, so the
+// next start loads the starter world. A damaged database folder is kept
+// aside; a world database that still exists is never dropped here.
+func (l *Launcher) StartNewWorld(ctx context.Context) error {
+	return l.Do(ctx, "Starting a new world", func(ctx context.Context) error {
+		if l.ServersRunning() {
+			return errors.New("stop the server first")
+		}
+		if err := l.maintenanceDB(ctx); err != nil {
+			if !errors.Is(err, ErrWorldDamaged) {
+				return err
+			}
+			kept, err := setAside(l.dbInstance().DataDir, "damaged")
+			if err != nil {
+				return err
+			}
+			l.logf("Kept the damaged database folder as %s.", kept)
+			if err := l.maintenanceDB(ctx); err != nil {
+				return err
+			}
+		}
+		defer l.stopDatabase(context.Background())
+		exists, err := l.dbInstance().SchemaExists(ctx, l.worldDB())
+		if err != nil {
+			return err
+		}
+		if exists {
+			return errors.New("your world database is still there; to replace it, import a database file or restore a backup")
+		}
+		l.installed.DatabaseImported = false
+		l.installed.DatabaseImportedFrom = ""
+		l.invalidateWorldData()
+		if err := l.saveInstalled(); err != nil {
+			return err
+		}
+		l.setWorldProblem("")
+		l.logf("The next start loads a new starter world.")
+		return nil
+	})
+}
+
+// setAside renames a folder to <folder>-<why>-<time>, beside it, and returns
+// the new path.
+func setAside(dir, why string) (string, error) {
+	dest := fmt.Sprintf("%s-%s-%s", filepath.Clean(dir), why, time.Now().Format("20060102-150405"))
+	if err := os.Rename(dir, dest); err != nil {
+		return "", fmt.Errorf("could not move %s aside: %w", dir, err)
+	}
+	return dest, nil
+}
+
+// unfinishedFirstSetup reports whether a database folder without MariaDB's
+// tables is the leftover of a first setup that never finished: nothing was
+// ever recorded as set up or imported, and it holds no database of its own.
+func (l *Launcher) unfinishedFirstSetup(db *mariadb.Instance) bool {
+	return !l.installed.DatabaseInitialized && !l.installed.DatabaseImported && len(db.UserDatabases()) == 0
 }
 
 // rulesJournal keeps every saved gameplay rule across a database update, like

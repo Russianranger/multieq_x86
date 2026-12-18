@@ -65,9 +65,12 @@ func (l *Launcher) CheckForUpdate(ctx context.Context) UpdateInfo {
 
 // InstallUpdate installs the newest pack. A running server is stopped first
 // and started again afterwards; the database is backed up at that start.
-func (l *Launcher) InstallUpdate(ctx context.Context) error {
+func (l *Launcher) InstallUpdate(ctx context.Context, force bool) error {
 	return l.Do(ctx, "Installing the server update", func(ctx context.Context) error {
 		wasRunning := l.ServersRunning()
+		if wasRunning && !force && l.gameOpen() {
+			return ErrGameOpen
+		}
 		if wasRunning {
 			l.stopServer(ctx)
 		}

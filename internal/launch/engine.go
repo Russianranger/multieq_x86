@@ -82,6 +82,14 @@ type Launcher struct {
 	MaintenanceIdle time.Duration
 	// ShutdownWait bounds how long zones get to save when the server stops.
 	ShutdownWait time.Duration
+	// ZoneWait bounds how long a start waits for world's first zone server
+	// (default 3 minutes); ZoneCheckEvery is how often world is asked for its
+	// zones while the server runs (default 20 seconds).
+	ZoneWait       time.Duration
+	ZoneCheckEvery time.Duration
+	// GameSettle is how long a game that just opened is watched for closing
+	// at once (default 3 seconds).
+	GameSettle time.Duration
 
 	opMu           sync.Mutex // held while an operation runs
 	opts           Options
@@ -110,7 +118,11 @@ type Launcher struct {
 	dbUsers     int  // editor queries using a maintenance database right now
 	dbStopping  bool // the maintenance database is being shut down
 	stopClean   bool // the last server stop let world save every zone
-	update      UpdateInfo
+	// worldProblem stops Play when the existing world cannot be opened
+	// safely (WorldDamaged, WorldMissing).
+	worldProblem string
+	update       UpdateInfo
+	zones        zoneHealth // world's zone servers while the server runs
 }
 
 // ErrBusy means another task is running.
@@ -138,6 +150,31 @@ func (l *Launcher) progress(done, total int64) { l.UI.Progress(done, total) }
 
 // Logf writes a line to the launcher log and the window.
 func (l *Launcher) Logf(format string, a ...any) { l.logf(format, a...) }
+
+// UIPrefs returns the window's preferences.
+func (l *Launcher) UIPrefs() state.UIPrefs {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Settings.UI
+}
+
+// SetUIPrefs saves the window's preferences.
+func (l *Launcher) SetUIPrefs(p state.UIPrefs) error {
+	switch p.Theme {
+	case "", "default", "necromancer", "monk", "1999":
+	default:
+		return fmt.Errorf("unknown theme %q", p.Theme)
+	}
+	switch p.View {
+	case "", "player", "advanced":
+	default:
+		return fmt.Errorf("unknown view %q", p.View)
+	}
+	l.mu.Lock()
+	l.Settings.UI = p
+	l.mu.Unlock()
+	return l.saveSettings()
+}
 
 // Status shows the current step of a task (and logs it).
 func (l *Launcher) Status(s string) { l.status(s) }
@@ -292,6 +329,7 @@ func (l *Launcher) load() error {
 		}
 		l.installed = in
 		l.recoverDBPassword()
+		l.migrateLedger()
 	}
 	if l.manifest == nil {
 		if data, err := os.ReadFile(l.Paths.ManifestFile()); err == nil {

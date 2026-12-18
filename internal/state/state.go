@@ -43,6 +43,16 @@ type Settings struct {
 	// data folder; it names the folder to migrate.
 	DataDir string  `json:"dataDir,omitempty"`
 	Secrets Secrets `json:"secrets"`
+	// UI holds the window's preferences. They live here, not in the browser,
+	// because the window's address changes at every start.
+	UI UIPrefs `json:"ui"`
+}
+
+// UIPrefs are the launcher window's preferences.
+type UIPrefs struct {
+	Theme    string `json:"theme,omitempty"`    // "default", "necromancer", "monk" or "1999"
+	Welcomed bool   `json:"welcomed,omitempty"` // the first-visit welcome was dismissed
+	View     string `json:"view,omitempty"`     // "player" (default) or "advanced"
 }
 
 // Secrets are random values for the local server. They never leave this PC.

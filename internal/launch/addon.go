@@ -423,7 +423,7 @@ func (l *Launcher) putServerAddon(dir string) error {
 }
 
 func (l *Launcher) installAddon(dir, dll string) error {
-	led, err := l.ledger()
+	led, err := l.ledger(dir)
 	if err != nil {
 		return err
 	}

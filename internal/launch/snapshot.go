@@ -25,6 +25,9 @@ type Snapshot struct {
 	Client    ClientView   `json:"client"`
 	Settings  SettingsView `json:"settings"`
 	Fixes     FixesView    `json:"fixes"`
+	// WorldProblem is set when the existing world could not be opened safely
+	// ("damaged" or "missing"); Play stops until it is dealt with.
+	WorldProblem string `json:"worldProblem"`
 }
 
 // PackView describes the installed and the newest server pack.
@@ -67,6 +70,11 @@ type ServerView struct {
 	Zones          int           `json:"zones"`
 	Endpoint       string        `json:"endpoint"`
 	PendingRestart bool          `json:"pendingRestart"`
+	// Problem describes a running server that does not fully work: programs
+	// that stopped on their own, or no zone servers left. Critical is set
+	// when nobody can play until it restarts.
+	Problem  string `json:"problem,omitempty"`
+	Critical bool   `json:"critical,omitempty"`
 }
 
 // ClientView describes the game folder and open game windows.
@@ -129,6 +137,7 @@ func (l *Launcher) Snapshot() Snapshot {
 		}
 	}
 	s.Pack.Update = l.Update()
+	s.WorldProblem = l.WorldProblem()
 
 	l.mu.Lock()
 	dbPort, address, pending := l.Settings.DBPort, l.Settings.WorldAddress, l.Settings.RulesPendingRestart
@@ -160,6 +169,14 @@ func (l *Launcher) Snapshot() Snapshot {
 	if s.Server.State == "" {
 		s.Server.State = Stopped
 	}
+	if s.Server.State == Running {
+		s.Server.Problem, s.Server.Critical = serviceProblem(s.Server.Processes)
+		if s.Server.Problem == "" {
+			if p := l.zoneProblem(); p != "" {
+				s.Server.Problem, s.Server.Critical = p, true
+			}
+		}
+	}
 	if zones, err := procs.List([]string{"zone.exe"}); err == nil {
 		for _, z := range zones {
 			if within(z.Path, l.Paths.Server()) {
@@ -175,7 +192,13 @@ func (l *Launcher) Snapshot() Snapshot {
 	s.Server.PendingRestart = pending && s.Server.State == Running
 
 	dir := l.ClientDir()
-	s.Client = ClientView{Dir: dir, Running: l.GamesRunning(), CardData: l.CardDataReady()}
+	// A game started from the folder some other way counts too: stopping the
+	// server would cut it off just the same.
+	games := l.GamesRunning()
+	if games == 0 && dir != "" && l.gameRunningIn(dir) {
+		games = 1
+	}
+	s.Client = ClientView{Dir: dir, Running: games, CardData: l.CardDataReady()}
 	if dir != "" {
 		c := l.checkClient(dir)
 		s.Client.Valid, s.Client.RoF2, s.Client.Patched, s.Client.Problem = c.valid, c.rof2, c.patched, c.problem

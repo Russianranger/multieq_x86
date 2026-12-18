@@ -14,6 +14,7 @@ import (
 
 	"github.com/Russianranger/multieq_x86/internal/launch"
 	"github.com/Russianranger/multieq_x86/internal/msvc"
+	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
 func (s *Server) routes(mux *http.ServeMux) {
@@ -54,12 +55,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}
-			if s.Busy() {
+			if !s.reserveTask() {
 				writeError(w, http.StatusConflict, launch.ErrBusy)
 				return
 			}
 			go func() {
 				msg, err := fn(context.Background(), body)
+				s.releaseTask()
 				s.finish(title, msg, err)
 			}()
 			writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
@@ -75,15 +77,26 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return "EverQuest is starting. At the login screen, type any name and password: the first login creates the account.", s.L.Play(ctx)
 	})
 	task("/api/server/start", "Start server", none(s.L.StartServer, "The server is running."))
-	task("/api/server/stop", "Stop server", none(s.L.StopServer, "The server and its database are stopped."))
-	task("/api/server/restart", "Restart server", none(s.L.RestartServer, "The server restarted."))
+	// Stop, restart and update refuse while EverQuest is open unless the
+	// window asked the player first and sends force.
+	task("/api/server/stop", "Stop server", func(ctx context.Context, body []byte) (string, error) {
+		rep, err := s.L.Stop(ctx, forced(body))
+		return stopped(rep, err, "The server and its database are stopped.")
+	})
+	task("/api/server/restart", "Restart server", func(ctx context.Context, body []byte) (string, error) {
+		rep, err := s.L.Restart(ctx, forced(body))
+		return stopped(rep, err, "The server restarted.")
+	})
 	task("/api/client/start", "Start the game", none(s.L.StartClient, "EverQuest is starting."))
 	task("/api/client/prepare", "Prepare the game folder", none(s.L.PrepareClient, "The game folder is ready."))
 	task("/api/client/restore", "Restore the game files", func(context.Context, []byte) (string, error) {
 		return s.L.RestoreClient()
 	})
 	task("/api/client/carddata", "Copy card data", none(s.L.CopyCardData, "The Legends of Norrath card data was copied to the server."))
-	task("/api/update/install", "Install the update", none(s.L.InstallUpdate, "The newest server files are installed."))
+	task("/api/update/install", "Install the update", func(ctx context.Context, body []byte) (string, error) {
+		return "The newest server files are installed.", s.L.InstallUpdate(ctx, forced(body))
+	})
+	task("/api/world/new", "Start a new world", none(s.L.StartNewWorld, "The next start loads a new starter world."))
 	task("/api/pack/install", "Install the server files", none(s.L.InstallPack, "The server files are installed."))
 	task("/api/db/open", "Open the database", none(s.L.OpenDatabase, "The database is running for maintenance; it stops by itself when it is not used."))
 	task("/api/db/close", "Stop the database", none(s.L.CloseDatabase, "The database is stopped."))
@@ -191,9 +204,51 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if !readJSON(w, r, &req) {
 			return
 		}
-		err := s.L.DeleteBackup(req.Name)
+		err := s.L.DeleteBackup(r.Context(), req.Name)
+		s.markDirty()
+		if errors.Is(err, launch.ErrBusy) {
+			writeError(w, http.StatusConflict, errors.New("a task is running; delete the backup when it has finished"))
+			return
+		}
+		reply(w, map[string]bool{"ok": true}, err)
+	})
+	// Before a restore or an import the window shows what the file holds.
+	mux.HandleFunc("POST /api/backups/inspect", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Name string }
+		if !readJSON(w, r, &req) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		defer cancel()
+		info, err := s.L.InspectBackup(ctx, req.Name)
+		reply(w, info, err)
+	})
+	mux.HandleFunc("POST /api/db/inspect", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Path string }
+		if !readJSON(w, r, &req) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		defer cancel()
+		info, err := s.L.InspectDatabaseFile(ctx, req.Path)
+		reply(w, info, err)
+	})
+	mux.HandleFunc("POST /api/ui/prefs", func(w http.ResponseWriter, r *http.Request) {
+		var req state.UIPrefs
+		if !readJSON(w, r, &req) {
+			return
+		}
+		err := s.L.SetUIPrefs(req)
 		s.markDirty()
 		reply(w, map[string]bool{"ok": true}, err)
+	})
+	mux.HandleFunc("POST /api/result/ack", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Seq int64 }
+		if !readJSON(w, r, &req) {
+			return
+		}
+		s.AckResult(req.Seq)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) {
 		set, _ := strconv.Atoi(r.URL.Query().Get("set"))
@@ -400,4 +455,23 @@ func plural(n int, one, many string) string {
 		return "1 " + one
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+// forced reads {"force":true}: the window asked the player before stopping
+// the server under an open game.
+func forced(body []byte) bool {
+	var req struct{ Force bool }
+	json.Unmarshal(body, &req)
+	return req.Force
+}
+
+// stopped turns a stop report into the task's result.
+func stopped(rep launch.StopReport, err error, done string) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	if rep.Warn() {
+		return "", &Warning{Msg: rep.Message(done)}
+	}
+	return rep.Message(done), nil
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/pack"
 )
@@ -109,6 +110,7 @@ func WriteZip(t *testing.T, path string, entries []ZipEntry, comment ...string) 
 // MakePack writes a complete fake server pack into a folder.
 func MakePack(t *testing.T, fake string, version string, createdAt ...string) string {
 	t.Helper()
+	LockPorts(t)
 	bin, err := os.ReadFile(fake)
 	if err != nil {
 		t.Fatal(err)
@@ -223,4 +225,47 @@ func FreePort(t *testing.T) int {
 	}
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port
+}
+
+// The stand-in server listens on the real server's fixed ports, so two test
+// processes (go test runs packages side by side) must not run one at the same
+// time. A listening socket on lockAddr is the lock between processes; within
+// a process, tests share it until the last one using it ends.
+const lockAddr = "127.0.0.1:47391"
+
+var portLock struct {
+	sync.Mutex
+	l     net.Listener
+	users int
+}
+
+// LockPorts holds the server ports for this test, waiting while another test
+// process uses them.
+func LockPorts(t *testing.T) {
+	t.Helper()
+	portLock.Lock()
+	defer portLock.Unlock()
+	if portLock.users == 0 {
+		deadline := time.Now().Add(9 * time.Minute)
+		for {
+			l, err := net.Listen("tcp", lockAddr)
+			if err == nil {
+				portLock.l = l
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("another test process kept the server ports: %v", err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	portLock.users++
+	t.Cleanup(func() {
+		portLock.Lock()
+		defer portLock.Unlock()
+		if portLock.users--; portLock.users == 0 {
+			portLock.l.Close()
+			portLock.l = nil
+		}
+	})
 }

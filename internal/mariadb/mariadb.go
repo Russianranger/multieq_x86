@@ -121,18 +121,39 @@ func (m *Instance) logPath(name string) string {
 	return filepath.Join(m.LogDir, name)
 }
 
+// ErrDamaged means the data folder has files but no database system (its
+// mysql folder is missing). It may still hold a world, so it is left as it
+// is.
+var ErrDamaged = errors.New("the database folder has files but no database system")
+
+// initMarker sits beside the data folder while Initialize builds it, so a
+// folder that Initialize started and did not finish can be told apart from
+// one that holds data.
+func (m *Instance) initMarker() string { return filepath.Clean(m.DataDir) + ".initializing" }
+
 // Initialize creates the database system in DataDir with the root password.
-// A data folder left half-made by an earlier attempt is removed first.
+// It only ever clears a data folder that an earlier Initialize left half
+// made; any other folder with files in it is reported as ErrDamaged.
 func (m *Instance) Initialize(ctx context.Context) error {
 	if m.Initialized() {
 		return nil
 	}
-	if entries, err := os.ReadDir(m.DataDir); err == nil && len(entries) > 0 {
+	entries, err := os.ReadDir(m.DataDir)
+	switch {
+	case err == nil && len(entries) > 0:
+		if _, merr := os.Stat(m.initMarker()); merr != nil {
+			return fmt.Errorf("%w (%s)", ErrDamaged, m.DataDir)
+		}
 		if err := os.RemoveAll(m.DataDir); err != nil {
 			return fmt.Errorf("could not clear the unfinished database folder: %w", err)
 		}
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("could not read the database folder: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(m.DataDir), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(m.initMarker(), []byte("MultiEQ is setting up the database folder beside this file.\r\n"), 0o644); err != nil {
 		return err
 	}
 	exe, err := m.installExe()
@@ -153,7 +174,28 @@ func (m *Instance) Initialize(ctx context.Context) error {
 	if !m.Initialized() {
 		return errors.New("setting up the database did not create the system tables (see mariadb-setup.log)")
 	}
-	return nil
+	return os.Remove(m.initMarker())
+}
+
+// UserDatabases lists the folders in the data folder that hold databases
+// other than MariaDB's own: a world, for instance. A damaged data folder that
+// has any must not be thrown away.
+func (m *Instance) UserDatabases() []string {
+	entries, err := os.ReadDir(m.DataDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		switch strings.ToLower(e.Name()) {
+		case "mysql", "performance_schema", "sys", "information_schema":
+			continue
+		}
+		if e.IsDir() && !strings.HasPrefix(e.Name(), "#") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }
 
 func (m *Instance) process() *procs.Proc {
@@ -482,22 +524,17 @@ func (m *Instance) Dump(ctx context.Context, db, dest string) error {
 	if err != nil {
 		return err
 	}
+	// The dump is compressed as it arrives. If writing fails (a full disk),
+	// os/exec stops copying and closes the pipe, so mariadb-dump ends at once
+	// instead of waiting for a reader that has gone.
 	gz, _ := gzip.NewWriterLevel(f, gzip.BestSpeed)
-	pr, pw := io.Pipe()
-	copyErr := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(gz, pr)
-		copyErr <- err
-	}()
 	exeErr := m.run(ctx, 2*time.Hour, exe, []string{
 		"--single-transaction", "--routines", "--events", "--triggers", "--hex-blob",
 		"--add-drop-database", "--databases", db,
-	}, nil, pw, "mariadb-dump.log")
-	pw.CloseWithError(exeErr)
-	cerr := <-copyErr
+	}, nil, gz, "mariadb-dump.log")
 	gerr := gz.Close()
 	ferr := f.Close()
-	if err := errors.Join(exeErr, cerr, gerr, ferr); err != nil {
+	if err := errors.Join(exeErr, gerr, ferr); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("backing up the database failed: %w", err)
 	}
