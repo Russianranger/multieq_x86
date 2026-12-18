@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/buildinfo"
 	"github.com/Russianranger/multieq_x86/internal/eqemu"
 	"github.com/Russianranger/multieq_x86/internal/launch"
+	"github.com/Russianranger/multieq_x86/internal/mariadb"
 	"github.com/Russianranger/multieq_x86/internal/procs"
 )
 
@@ -105,7 +107,7 @@ func main() {
 	)
 	flag.Var(&addonSwitches, "addon-switch", "build-addon: name=on|off for a switch of the add-on's _options.h (repeatable)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: multieqctl [flags] launch|restore-client|status|build-addon|version\n\n")
+		fmt.Fprintf(os.Stderr, "usage: multieqctl [flags] launch|restore-client|status|build-addon|backup-check|version\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -158,6 +160,14 @@ func main() {
 			fail(err)
 		}
 		fmt.Println(msg)
+	case "backup-check":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer cancel()
+		err := backupCheck(ctx, l)
+		l.StopServers(context.Background())
+		if err != nil {
+			fail(err)
+		}
 	case "build-addon":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer cancel()
@@ -213,7 +223,7 @@ func buildAddon(ctx context.Context, l *launch.Launcher, source string, switches
 	}
 	// The server pack is needed only when building from its source.
 	if v := l.AddonView(); v.SourceKind == "none" && l.InstalledPack() == nil {
-		if err := l.InstallPack(ctx); err != nil {
+		if err := l.InstallPack(ctx, false); err != nil {
 			return err
 		}
 	}
@@ -276,6 +286,13 @@ func smokeTest(ctx context.Context, l *launch.Launcher, d time.Duration) error {
 				return fmt.Errorf("port %d stopped answering", port)
 			}
 		}
+		z, err := launch.QueryZones(eqemu.TelnetPort)
+		if err != nil {
+			return fmt.Errorf("world's console did not report its zones: %w", err)
+		}
+		if !z.Ready() {
+			return fmt.Errorf("world has no zone server ready: %+v", z)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -283,7 +300,9 @@ func smokeTest(ctx context.Context, l *launch.Launcher, d time.Duration) error {
 		}
 	}
 	zones, _ := procs.List([]string{"zone.exe"})
-	fmt.Printf("%d zone processes running.\n", len(zones))
+	z, _ := launch.QueryZones(eqemu.TelnetPort)
+	fmt.Printf("%d zone processes running; world reports %d zone servers online (%d static, %d booted, %d available).\n",
+		len(zones), z.Online, z.Static, z.Booted, z.Available)
 	return nil
 }
 
@@ -326,4 +345,64 @@ func dumpLogs(dir string) {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "error:", err)
 	os.Exit(1)
+}
+
+// backupCheck backs the world up with the real MariaDB, changes it, restores
+// the backup and checks that the change is undone and every table came back
+// (CI, after the boot test; the server must be stopped).
+func backupCheck(ctx context.Context, l *launch.Launcher) error {
+	q := func(sql string) (string, error) {
+		var out string
+		err := l.WithDB(ctx, func(db *mariadb.Instance, name string) error {
+			var err error
+			out, err = db.Query(ctx, strings.ReplaceAll(sql, "@db", "`"+name+"`"))
+			return err
+		})
+		return strings.TrimSpace(out), err
+	}
+	tables := func() (int, error) {
+		out, err := q("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='release_peq'")
+		if err != nil {
+			return 0, err
+		}
+		return strconv.Atoi(out)
+	}
+	if _, err := q("DROP TABLE IF EXISTS @db.multieq_check; CREATE TABLE @db.multieq_check (id INT PRIMARY KEY, v VARCHAR(20)); INSERT INTO @db.multieq_check VALUES (1,'before')"); err != nil {
+		return fmt.Errorf("preparing the check: %w", err)
+	}
+	before, err := tables()
+	if err != nil {
+		return err
+	}
+	name, err := l.BackupNow(ctx)
+	if err != nil {
+		return fmt.Errorf("backup: %w", err)
+	}
+	info, err := l.InspectBackup(ctx, name)
+	if err != nil {
+		return fmt.Errorf("reading the backup: %w", err)
+	}
+	fmt.Printf("Backup %s: %d tables, about %d characters and %d accounts.\n", name, info.Tables, info.Characters, info.Accounts)
+	if _, err := q("UPDATE @db.multieq_check SET v='after' WHERE id=1; DROP TABLE IF EXISTS @db.account"); err != nil {
+		return fmt.Errorf("changing the world: %w", err)
+	}
+	if err := l.RestoreBackup(ctx, name); err != nil {
+		return fmt.Errorf("restore: %w", err)
+	}
+	v, err := q("SELECT v FROM @db.multieq_check WHERE id=1")
+	if err != nil {
+		return err
+	}
+	after, err := tables()
+	if err != nil {
+		return err
+	}
+	if v != "before" || after != before {
+		return fmt.Errorf("the restore did not bring the world back: marker %q, %d tables before and %d after", v, before, after)
+	}
+	if _, err := q("DROP TABLE @db.multieq_check"); err != nil {
+		return err
+	}
+	fmt.Printf("Backup round trip passed: %d tables came back and the change was undone.\n", after)
+	return nil
 }

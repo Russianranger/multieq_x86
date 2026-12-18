@@ -38,11 +38,29 @@ type Settings struct {
 	Workers             int    `json:"workers"`
 	KeepBackups         int    `json:"keepBackups"`
 	NoDailyBackup       bool   `json:"noDailyBackup"` // a backup is taken at the first start of each day unless set
-	RulesPendingRestart bool   `json:"rulesPendingRestart"`
+	// NoAutoUpdate makes Play use the installed server; updates are then
+	// installed from Manage → Updates.
+	NoAutoUpdate bool `json:"noAutoUpdate,omitempty"`
+	// AllowNewAccounts lets the login server create an account for any new
+	// name. Without it, only the world's first account is created that way.
+	AllowNewAccounts    bool `json:"allowNewAccounts,omitempty"`
+	RulesPendingRestart bool `json:"rulesPendingRestart"`
 	// DataDir is only read from version 0.1 settings, which lived outside the
 	// data folder; it names the folder to migrate.
 	DataDir string  `json:"dataDir,omitempty"`
 	Secrets Secrets `json:"secrets"`
+	// UI holds the window's preferences. They live here, not in the browser,
+	// because the window's address changes at every start.
+	UI UIPrefs `json:"ui"`
+}
+
+// UIPrefs are the launcher window's preferences.
+type UIPrefs struct {
+	Theme string `json:"theme,omitempty"` // "default", "necromancer", "monk" or "1999"
+	View  string `json:"view,omitempty"`  // "player" (default) or "advanced"
+	// Account is the login name the player said is theirs (Find my
+	// character); Play then says which name to sign in with.
+	Account string `json:"account,omitempty"`
 }
 
 // Secrets are random values for the local server. They never leave this PC.
@@ -63,6 +81,10 @@ type Installed struct {
 	LastBootedPack       string                        `json:"lastBootedPack"`
 	LastBackupAt         time.Time                     `json:"lastBackupAt"`
 	Client               ClientState                   `json:"client"`
+	// MariaDBUpgradePending is set when a new MariaDB was installed over an
+	// existing database: its system tables are updated at the next start,
+	// after a backup.
+	MariaDBUpgradePending bool `json:"mariadbUpgradePending,omitempty"`
 }
 
 // InstalledComponent is one extracted pack component.

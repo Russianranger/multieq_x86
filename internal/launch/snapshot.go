@@ -25,6 +25,12 @@ type Snapshot struct {
 	Client    ClientView   `json:"client"`
 	Settings  SettingsView `json:"settings"`
 	Fixes     FixesView    `json:"fixes"`
+	// WorldProblem is set when the existing world could not be opened safely
+	// ("damaged" or "missing"); Play stops until it is dealt with.
+	WorldProblem string `json:"worldProblem"`
+	// Players is the last known list of characters and their account names
+	// (nil until the world has run once with this launcher).
+	Players *PlayerSummary `json:"players,omitempty"`
 }
 
 // PackView describes the installed and the newest server pack.
@@ -34,6 +40,7 @@ type PackView struct {
 	Commit    string     `json:"commit"`
 	Channel   string     `json:"channel"`
 	Complete  bool       `json:"complete"`
+	Size      int64      `json:"size"` // download size of the server files (without the world database)
 	Update    UpdateInfo `json:"update"`
 }
 
@@ -67,6 +74,13 @@ type ServerView struct {
 	Zones          int           `json:"zones"`
 	Endpoint       string        `json:"endpoint"`
 	PendingRestart bool          `json:"pendingRestart"`
+	// LastStop is how the server last stopped while the launcher ran.
+	LastStop *StopReport `json:"lastStop,omitempty"`
+	// Problem describes a running server that does not fully work: programs
+	// that stopped on their own, or no zone servers left. Critical is set
+	// when nobody can play until it restarts.
+	Problem  string `json:"problem,omitempty"`
+	Critical bool   `json:"critical,omitempty"`
 }
 
 // ClientView describes the game folder and open game windows.
@@ -95,6 +109,8 @@ type SettingsView struct {
 	DailyBackup       bool     `json:"dailyBackup"`
 	KeepBackups       int      `json:"keepBackups"`
 	ReleaseRepo       string   `json:"releaseRepo"`
+	AutoUpdate        bool     `json:"autoUpdate"`
+	AllowNewAccounts  bool     `json:"allowNewAccounts"`
 }
 
 // FixesView describes the optional repairs.
@@ -118,6 +134,11 @@ func (l *Launcher) Snapshot() Snapshot {
 	m := l.InstalledPack()
 	if m != nil {
 		s.Pack = PackView{Installed: m.Version, CreatedAt: m.CreatedAt, Commit: m.Source.Commit, Channel: m.Channel}
+		for _, c := range m.Components {
+			if c.ID != pack.CompDatabase && !c.Optional {
+				s.Pack.Size += c.Size
+			}
+		}
 		s.Pack.Complete = true
 		for _, c := range m.Components {
 			if c.Optional || c.ID == pack.CompDatabase {
@@ -129,6 +150,7 @@ func (l *Launcher) Snapshot() Snapshot {
 		}
 	}
 	s.Pack.Update = l.Update()
+	s.WorldProblem = l.WorldProblem()
 
 	l.mu.Lock()
 	dbPort, address, pending := l.Settings.DBPort, l.Settings.WorldAddress, l.Settings.RulesPendingRestart
@@ -160,6 +182,18 @@ func (l *Launcher) Snapshot() Snapshot {
 	if s.Server.State == "" {
 		s.Server.State = Stopped
 	}
+	if ls := l.LastStop(); !ls.At.IsZero() {
+		s.Server.LastStop = &ls
+	}
+	s.Players = l.PlayerSummaryCached()
+	if s.Server.State == Running {
+		s.Server.Problem, s.Server.Critical = serviceProblem(s.Server.Processes)
+		if s.Server.Problem == "" {
+			if p := l.zoneProblem(); p != "" {
+				s.Server.Problem, s.Server.Critical = p, true
+			}
+		}
+	}
 	if zones, err := procs.List([]string{"zone.exe"}); err == nil {
 		for _, z := range zones {
 			if within(z.Path, l.Paths.Server()) {
@@ -175,7 +209,13 @@ func (l *Launcher) Snapshot() Snapshot {
 	s.Server.PendingRestart = pending && s.Server.State == Running
 
 	dir := l.ClientDir()
-	s.Client = ClientView{Dir: dir, Running: l.GamesRunning(), CardData: l.CardDataReady()}
+	// A game started from the folder some other way counts too: stopping the
+	// server would cut it off just the same.
+	games := l.GamesRunning()
+	if games == 0 && dir != "" && l.gameRunningIn(dir) {
+		games = 1
+	}
+	s.Client = ClientView{Dir: dir, Running: games, CardData: l.CardDataReady()}
 	if dir != "" {
 		c := l.checkClient(dir)
 		s.Client.Valid, s.Client.RoF2, s.Client.Patched, s.Client.Problem = c.valid, c.rof2, c.patched, c.problem
@@ -195,6 +235,7 @@ func (l *Launcher) Snapshot() Snapshot {
 		WorldAddress: st.WorldAddress, Addresses: LocalAddresses(), Workers: st.Workers, MaxWorkers: state.MaxWorkers,
 		StopWithGame: st.StopServersWithGame, TestBuilds: st.IncludeTestBuilds, SilenceXMLWarning: st.SilenceXMLWarning,
 		DailyBackup: !st.NoDailyBackup, KeepBackups: st.KeepBackups, ReleaseRepo: st.ReleaseRepo,
+		AutoUpdate: !st.NoAutoUpdate, AllowNewAccounts: st.AllowNewAccounts,
 	}
 	s.Fixes.NektulosAvailable, s.Fixes.NektulosApplied = l.NektulosState()
 	return s

@@ -25,6 +25,7 @@ import (
 
 	"github.com/Russianranger/multieq_x86/internal/launch"
 	"github.com/Russianranger/multieq_x86/internal/selfupdate"
+	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
 //go:embed ui
@@ -82,6 +83,10 @@ type Server struct {
 	quit     chan struct{}
 	closed   bool
 	restart  bool // updated: this launcher is handing over to the new one
+	// taskRunning holds the task slot from the request to the result.
+	taskRunning bool
+	// resultAcked is the last result a window has shown.
+	resultAcked int64
 }
 
 type client struct {
@@ -109,9 +114,16 @@ type Result struct {
 	Seq     int64     `json:"seq"`
 	Title   string    `json:"title"`
 	OK      bool      `json:"ok"`
+	Warn    bool      `json:"warn"` // it finished, with something the player should know
 	Message string    `json:"message"`
 	At      time.Time `json:"at"`
 }
+
+// Warning ends a task that finished with something the player should know:
+// the result is OK but shown as a warning.
+type Warning struct{ Msg string }
+
+func (w *Warning) Error() string { return w.Msg }
 
 // NewToken makes a random token for the window's address.
 func NewToken() string {
@@ -342,7 +354,11 @@ func (s *Server) markDirty() {
 // finish records a task's outcome for the window.
 func (s *Server) finish(title, msg string, err error) {
 	r := &Result{Title: title, OK: err == nil, Message: msg, At: time.Now()}
-	if err != nil {
+	var w *Warning
+	switch {
+	case errors.As(err, &w):
+		r.OK, r.Warn, r.Message = true, true, w.Msg
+	case err != nil:
 		r.Message = errorText(err)
 	}
 	s.mu.Lock()
@@ -377,6 +393,10 @@ type State struct {
 	LogSeq   int64           `json:"logSeq"`
 	Now      time.Time       `json:"now"`
 	App      selfupdate.Info `json:"app"` // launcher updates
+	Prefs    state.UIPrefs   `json:"prefs"`
+	// ResultAcked is the last result a window has shown; a newer failure is
+	// shown when a window opens.
+	ResultAcked int64 `json:"resultAcked"`
 }
 
 func (s *Server) state() State {
@@ -387,10 +407,13 @@ func (s *Server) state() State {
 		app = s.Updater.Last()
 		app.Supported = app.Supported && s.Relaunch != nil
 	}
+	prefs := s.L.UIPrefs()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	snap.Busy = act.Busy
-	return State{Info: s.Info, Snapshot: snap, Activity: act, Result: s.result, LogSeq: s.logSeq, Now: time.Now(), App: app}
+	snap.Busy = act.Busy || s.taskRunning
+	act.Busy = snap.Busy
+	return State{Info: s.Info, Snapshot: snap, Activity: act, Result: s.result, LogSeq: s.logSeq, Now: time.Now(), App: app,
+		Prefs: prefs, ResultAcked: s.resultAcked}
 }
 
 // CheckAppUpdate looks for a newer MultiEQ release, for the window.
@@ -608,9 +631,41 @@ func (s *Server) CancelTask() bool {
 
 // Busy reports whether a task is running.
 func (s *Server) Busy() bool {
+	lb := s.L.Busy()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.act.Busy || s.L.Busy()
+	return s.act.Busy || s.taskRunning || lb
+}
+
+// reserveTask claims the single task slot, so two quick clicks start one
+// task: the second is refused before any work begins.
+func (s *Server) reserveTask() bool {
+	lb := s.L.Busy()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.taskRunning || s.act.Busy || lb {
+		return false
+	}
+	s.taskRunning = true
+	s.dirty = true
+	return true
+}
+
+func (s *Server) releaseTask() {
+	s.mu.Lock()
+	s.taskRunning = false
+	s.dirty = true
+	s.mu.Unlock()
+}
+
+// AckResult records that the window showed results up to seq, so a failure
+// that happened while no window was open is shown when one opens.
+func (s *Server) AckResult(seq int64) {
+	s.mu.Lock()
+	if seq > s.resultAcked {
+		s.resultAcked = seq
+	}
+	s.mu.Unlock()
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -11,7 +11,14 @@ out=$(mkdir -p "${1:?output folder}" && cd "$1" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# PERL_CACHE, when set, is a folder that keeps the checked download (CI keeps
+# it in the Actions cache, since strawberryperl.com is not always reachable).
+cache=${PERL_CACHE:-}
 fetch() {
+	if [ -n "$cache" ] && [ -f "$cache/perl.zip" ]; then
+		cp "$cache/perl.zip" "$work/perl.zip"
+		return 0
+	fi
 	for url in "$PERL_URL" "${PERL_URL/https:/http:}"; do
 		if curl -fsSL --retry 3 --retry-delay 5 -o "$work/perl.zip" "$url"; then
 			return 0
@@ -21,6 +28,9 @@ fetch() {
 }
 fetch
 echo "$PERL_SHA256  $work/perl.zip" | sha256sum -c -
+if [ -n "$cache" ] && [ ! -f "$cache/perl.zip" ]; then
+	mkdir -p "$cache" && cp "$work/perl.zip" "$cache/perl.zip"
+fi
 
 mkdir "$work/x" "$work/stage"
 unzip -q "$work/perl.zip" -d "$work/x"

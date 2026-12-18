@@ -28,20 +28,104 @@ func (l *Launcher) StartServer(ctx context.Context) error {
 	})
 }
 
-// StopServer stops the server, letting zones save, and then the database.
-func (l *Launcher) StopServer(ctx context.Context) error {
-	return l.Do(ctx, "Stopping the server", func(ctx context.Context) error {
-		l.stopServer(ctx)
-		return nil
-	})
+// ErrGameOpen refuses to stop the server under a game that is still open,
+// unless the player confirmed it.
+var ErrGameOpen = errors.New("EverQuest is open: camp out in the game and close it first, or confirm that the game may be disconnected")
+
+// StopReport says how a server stop went.
+type StopReport struct {
+	At      time.Time `json:"at"`
+	Clean   bool      `json:"clean"`   // world saved every zone before stopping
+	Forced  bool      `json:"forced"`  // zones or programs had to be closed by force
+	DBError string    `json:"dbError"` // the database did not stop cleanly
+	// Backup names the first full backup of the world, made after its first
+	// clean stop; BackupError says why it could not be made.
+	Backup      string `json:"backup,omitempty"`
+	BackupError string `json:"backupError,omitempty"`
 }
 
-// RestartServer stops and starts the server, for example after rule changes.
+// Message describes the stop for the window; done is what happened when all
+// went well.
+func (r StopReport) Message(done string) string {
+	msg := done
+	if r.Forced {
+		msg = "The server stopped, but some zones had to be closed by force, so the last few seconds of play may not have been saved."
+	}
+	if r.DBError != "" {
+		msg += " The database did not stop cleanly (" + r.DBError + "); it checks itself at the next start."
+	}
+	if r.Backup != "" {
+		msg += " A first full backup of your world was saved."
+	}
+	if r.BackupError != "" {
+		msg += " The first full backup of your world could not be saved (" + r.BackupError + "); use Back up now under Manage → Backups."
+	}
+	return msg
+}
+
+// Warn reports whether the stop deserves a warning.
+func (r StopReport) Warn() bool { return r.Forced || r.DBError != "" || r.BackupError != "" }
+
+// LastStop reports how the server last stopped while this launcher ran.
+func (l *Launcher) LastStop() StopReport {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lastStop
+}
+
+// gameOpen reports whether EverQuest runs: a window this launcher opened, or
+// one started from the game folder some other way.
+func (l *Launcher) gameOpen() bool {
+	if l.GamesRunning() > 0 {
+		return true
+	}
+	l.mu.Lock()
+	dir := l.Settings.ClientDir
+	l.mu.Unlock()
+	return dir != "" && l.gameRunningIn(dir)
+}
+
+// StopServer stops the server, letting zones save, and then the database,
+// even under an open game (the launcher itself uses it).
+func (l *Launcher) StopServer(ctx context.Context) error {
+	_, err := l.Stop(ctx, true)
+	return err
+}
+
+// Stop stops the server. Unless force is set it refuses while EverQuest is
+// open; the check is made under the operation lock, so a game opened after
+// the player confirmed is not cut off by that confirmation.
+func (l *Launcher) Stop(ctx context.Context, force bool) (StopReport, error) {
+	var rep StopReport
+	err := l.Do(ctx, "Stopping the server", func(ctx context.Context) error {
+		if !force && l.ServersRunning() && l.gameOpen() {
+			return ErrGameOpen
+		}
+		rep = l.stopServer(ctx)
+		return nil
+	})
+	return rep, err
+}
+
+// RestartServer stops and starts the server, for example after rule
+// changes, even under an open game.
 func (l *Launcher) RestartServer(ctx context.Context) error {
-	return l.Do(ctx, "Restarting the server", func(ctx context.Context) error {
-		l.stopServer(ctx)
+	_, err := l.Restart(ctx, true)
+	return err
+}
+
+// Restart stops and starts the server; like Stop, it refuses while
+// EverQuest is open unless force is set.
+func (l *Launcher) Restart(ctx context.Context, force bool) (StopReport, error) {
+	var rep StopReport
+	err := l.Do(ctx, "Restarting the server", func(ctx context.Context) error {
+		if !force && l.gameOpen() {
+			return ErrGameOpen
+		}
+		rep = l.stopServer(ctx)
 		return l.startServer(ctx)
 	})
+	return rep, err
 }
 
 // Play does whatever is needed to be in the game: set up, start the server,
@@ -123,7 +207,7 @@ func (l *Launcher) startServer(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := l.writeServerConfigs(m); err != nil {
+	if err := l.writeServerConfigs(ctx, m); err != nil {
 		return err
 	}
 	packChanged := l.installed.LastBootedPack != m.Version
@@ -162,6 +246,7 @@ func (l *Launcher) startServer(ctx context.Context) (err error) {
 	l.setPendingRestart(false)
 	ok = true
 	l.setServerState(Running)
+	l.notePlayers(ctx)
 	l.status("The server is running")
 	return nil
 }
@@ -242,11 +327,16 @@ func (l *Launcher) configInput(m *pack.Manifest) eqemu.ConfigInput {
 
 func (l *Launcher) layout() eqemu.Layout { return eqemu.Layout{Root: l.Paths.Server()} }
 
-func (l *Launcher) writeServerConfigs(m *pack.Manifest) error {
+// writeServerConfigs writes world's and the login server's settings. The
+// database must be running: whether new account names may sign in depends
+// on the accounts the world has.
+func (l *Launcher) writeServerConfigs(ctx context.Context, m *pack.Manifest) error {
 	if err := l.layout().EnsureDirs(); err != nil {
 		return err
 	}
-	return eqemu.WriteConfigs(l.Paths.Server(), l.configInput(m))
+	in := l.configInput(m)
+	in.AutoCreateAccounts = l.allowNewAccounts(ctx)
+	return eqemu.WriteConfigs(l.Paths.Server(), in)
 }
 
 func safeName(s string) string {
@@ -409,7 +499,13 @@ func (l *Launcher) startServices(ctx context.Context, m *pack.Manifest) error {
 			}
 		}
 	}
+	if err := l.waitForZones(ctx); err != nil {
+		return err
+	}
 	go l.watchServices()
+	if world := l.service("world.exe"); world != nil {
+		go l.watchZones(world)
+	}
 	return nil
 }
 
@@ -437,14 +533,18 @@ func (l *Launcher) StopServers(ctx context.Context) { l.stopServer(ctx) }
 // signal for that comes from world: its console (127.0.0.1:9002, admin for
 // local connections) runs "worldshutdown now", which tells every zone to save
 // and exit. eqlaunch is closed first so it does not restart them.
-func (l *Launcher) stopServer(ctx context.Context) {
+func (l *Launcher) stopServer(ctx context.Context) StopReport {
 	ctx, done := l.uninterrupted(ctx)
 	defer done()
+	rep := StopReport{Clean: true}
+	wasRunning := l.ServerState() == Running
 	l.mu.Lock()
 	svcs := l.services
 	l.services = nil
+	l.zones = zoneHealth{}
 	if len(svcs) > 0 {
 		l.stopClean = false
+		rep.Clean = false
 	}
 	l.mu.Unlock()
 	if len(svcs) > 0 {
@@ -473,6 +573,7 @@ func (l *Launcher) stopServer(ctx context.Context) {
 					l.mu.Lock()
 					l.stopClean = true
 					l.mu.Unlock()
+					rep.Clean = true
 				} else {
 					l.logf("Zones did not finish saving within %s; stopping them.", wait)
 				}
@@ -485,11 +586,32 @@ func (l *Launcher) stopServer(ctx context.Context) {
 		svcs[i].Kill()
 	}
 	procs.KillUnder(l.Paths.Server(), eqemu.Programs)
-	l.stopDatabase(ctx)
+	rep.Forced = len(svcs) > 0 && !rep.Clean
+	if wasRunning {
+		// The database is still up for the server: note who plays here, and
+		// make the world's first full backup after its first clean stop.
+		l.notePlayers(ctx)
+		if rep.Clean && l.installed != nil && l.installed.DatabaseImported && l.installed.LastBackupAt.IsZero() && !l.Settings.NoDailyBackup {
+			if name, err := l.backup(ctx, "first-session", "Saving a first full backup of your world"); err != nil {
+				rep.BackupError = err.Error()
+				l.logf("Could not save the first backup of the world: %v", err)
+			} else {
+				rep.Backup = name
+			}
+		}
+	}
+	if err := l.stopDatabase(ctx); err != nil {
+		rep.DBError = err.Error()
+	}
 	if len(svcs) > 0 {
 		l.status("The server is stopped")
+		rep.At = time.Now()
+		l.mu.Lock()
+		l.lastStop = rep
+		l.mu.Unlock()
 	}
 	l.setServerState(Stopped)
+	return rep
 }
 
 // LastStopClean reports whether the last server stop went through world's

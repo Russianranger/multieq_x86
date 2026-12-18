@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCleanPreambleOnRealHeader(t *testing.T) {
@@ -174,5 +176,75 @@ func TestSplitBatch(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("field %d = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+// A full disk during a backup must end the backup at once, not leave
+// mariadb-dump waiting until its two-hour timeout.
+func TestDumpStopsWhenTheDiskIsFull(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("needs /dev/full")
+	}
+	m, _ := fakeBin(t)
+	endless := "#!/bin/sh\nyes 'INSERT INTO t VALUES (1,2,3,4,5,6,7,8,9);'\n"
+	if err := os.WriteFile(filepath.Join(m.BinDir, "mariadb-dump"), []byte(endless), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "b.sql.gz")
+	if err := os.Symlink("/dev/full", dest+".part"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- m.Dump(context.Background(), "release_peq", dest) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "backing up the database failed") {
+			t.Fatalf("a backup to a full disk reported %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the backup hung after the disk filled up")
+	}
+	if _, err := os.Lstat(dest); err == nil {
+		t.Fatal("a failed backup was kept")
+	}
+}
+
+// Setup clears only a data folder it started itself.
+func TestInitializeNeverClearsAFolderWithData(t *testing.T) {
+	m, _ := fakeBin(t)
+	world := filepath.Join(m.DataDir, "release_peq")
+	if err := os.MkdirAll(world, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(world, "character_data.ibd"), []byte("Rowan"), 0o644)
+	err := m.Initialize(context.Background())
+	if !errors.Is(err, ErrDamaged) {
+		t.Fatalf("Initialize on a folder with a world = %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(world, "character_data.ibd")); string(b) != "Rowan" {
+		t.Fatal("the world was touched")
+	}
+	if got := m.UserDatabases(); len(got) != 1 || got[0] != "release_peq" {
+		t.Fatalf("user databases = %v", got)
+	}
+
+	// A folder an earlier setup left half made (its marker is still there)
+	// is cleared and set up again.
+	inst := "#!/bin/sh\nfor a; do case $a in --datadir=*) d=${a#--datadir=};; esac; done\nmkdir -p \"$d/mysql\"\n"
+	os.WriteFile(filepath.Join(m.BinDir, "mariadb-install-db"), []byte(inst), 0o755)
+	os.RemoveAll(world)
+	os.WriteFile(filepath.Join(m.DataDir, "ibdata1"), []byte("half"), 0o644)
+	os.WriteFile(m.initMarker(), nil, 0o644)
+	if err := m.Initialize(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Initialized() {
+		t.Fatal("not set up")
+	}
+	if _, err := os.Stat(filepath.Join(m.DataDir, "ibdata1")); err == nil {
+		t.Fatal("the half-made folder was not cleared")
+	}
+	if _, err := os.Stat(m.initMarker()); err == nil {
+		t.Fatal("the setup marker was left behind")
 	}
 }

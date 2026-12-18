@@ -82,18 +82,33 @@ type Launcher struct {
 	MaintenanceIdle time.Duration
 	// ShutdownWait bounds how long zones get to save when the server stops.
 	ShutdownWait time.Duration
+	// ZoneWait bounds how long a start waits for world's first zone server
+	// (default 3 minutes); ZoneCheckEvery is how often world is asked for its
+	// zones while the server runs (default 20 seconds).
+	ZoneWait       time.Duration
+	ZoneCheckEvery time.Duration
+	// GameSettle is how long a game that just opened is watched for closing
+	// at once (default 3 seconds).
+	GameSettle time.Duration
+	// QuickCheck bounds the update check when Play has a complete server to
+	// fall back on (default 10 seconds).
+	QuickCheck time.Duration
 
-	opMu           sync.Mutex // held while an operation runs
-	opts           Options
-	packReady      bool   // the pack was resolved and installed in this operation
-	src            Source // the source for the running operation
-	installed      *state.Installed
-	manifest       *pack.Manifest
-	dbZip          string
-	mariadbUpdated bool
-	booting        atomic.Bool
-	busy           atomic.Bool
-	critical       atomic.Int32 // steps that must not be interrupted are running
+	opMu      sync.Mutex // held while an operation runs
+	opts      Options
+	packReady bool   // the pack was resolved and installed in this operation
+	src       Source // the source for the running operation
+	installed *state.Installed
+	manifest  *pack.Manifest
+	dbZip     string
+	reinstall bool // replace every server file, not only changed ones
+	updateNow bool // the player asked for the update: wait longer for it
+	// resolveErr is why the release check failed when the installed pack
+	// was used instead.
+	resolveErr error
+	booting    atomic.Bool
+	busy       atomic.Bool
+	critical   atomic.Int32 // steps that must not be interrupted are running
 
 	mu          sync.Mutex
 	serverState string
@@ -110,7 +125,17 @@ type Launcher struct {
 	dbUsers     int  // editor queries using a maintenance database right now
 	dbStopping  bool // the maintenance database is being shut down
 	stopClean   bool // the last server stop let world save every zone
-	update      UpdateInfo
+	// worldProblem stops Play when the existing world cannot be opened
+	// safely (WorldDamaged, WorldMissing).
+	worldProblem  string
+	update        UpdateInfo
+	zones         zoneHealth // world's zone servers while the server runs
+	lastStop      StopReport // how the server last stopped (this run)
+	players       *PlayerSummary
+	playersLoaded bool
+	// swapHook runs in an update between moving a component's files aside
+	// and moving the new ones in (tests).
+	swapHook func(id string) error
 }
 
 // ErrBusy means another task is running.
@@ -138,6 +163,31 @@ func (l *Launcher) progress(done, total int64) { l.UI.Progress(done, total) }
 
 // Logf writes a line to the launcher log and the window.
 func (l *Launcher) Logf(format string, a ...any) { l.logf(format, a...) }
+
+// UIPrefs returns the window's preferences.
+func (l *Launcher) UIPrefs() state.UIPrefs {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Settings.UI
+}
+
+// SetUIPrefs saves the window's preferences.
+func (l *Launcher) SetUIPrefs(p state.UIPrefs) error {
+	switch p.Theme {
+	case "", "default", "necromancer", "monk", "1999":
+	default:
+		return fmt.Errorf("unknown theme %q", p.Theme)
+	}
+	switch p.View {
+	case "", "player", "advanced":
+	default:
+		return fmt.Errorf("unknown view %q", p.View)
+	}
+	l.mu.Lock()
+	l.Settings.UI = p
+	l.mu.Unlock()
+	return l.saveSettings()
+}
 
 // Status shows the current step of a task (and logs it).
 func (l *Launcher) Status(s string) { l.status(s) }
@@ -269,7 +319,7 @@ func (l *Launcher) Do(ctx context.Context, title string, fn func(ctx context.Con
 	if err := l.load(); err != nil {
 		return err
 	}
-	l.opts, l.packReady, l.src, l.dbZip, l.mariadbUpdated = Options{}, false, l.Source, "", false
+	l.opts, l.packReady, l.src, l.dbZip, l.reinstall, l.updateNow, l.resolveErr = Options{}, false, l.Source, "", false, false, nil
 	l.writeLog("### " + title)
 	defer func() {
 		l.progress(-1, 0)
@@ -292,6 +342,10 @@ func (l *Launcher) load() error {
 		}
 		l.installed = in
 		l.recoverDBPassword()
+		l.migrateLedger()
+	}
+	if err := l.recoverSwap(); err != nil {
+		return err
 	}
 	if l.manifest == nil {
 		if data, err := os.ReadFile(l.Paths.ManifestFile()); err == nil {

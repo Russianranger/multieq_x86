@@ -9,6 +9,7 @@ import (
 
 	"github.com/Russianranger/multieq_x86/internal/ghrel"
 	"github.com/Russianranger/multieq_x86/internal/pack"
+	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
 // UpdateInfo is the result of the last update check.
@@ -19,7 +20,10 @@ type UpdateInfo struct {
 	Commit    string    `json:"commit"`
 	Channel   string    `json:"channel"`
 	Newer     bool      `json:"newer"` // newer than the installed pack
-	Error     string    `json:"error"`
+	// Download is about how much installing it downloads (the files that
+	// differ from the installed ones).
+	Download int64  `json:"download"`
+	Error    string `json:"error"`
 }
 
 // Update returns the last update check.
@@ -55,6 +59,7 @@ func (l *Launcher) CheckForUpdate(ctx context.Context) UpdateInfo {
 		info.Available, info.CreatedAt, info.Commit, info.Channel = m.Version, m.CreatedAt, m.Source.Commit, m.Channel
 		installed := l.InstalledPack()
 		info.Newer = installed == nil || (installed.Version != m.Version && !newer(installed, m))
+		info.Download = l.downloadSize(m)
 	}
 	l.mu.Lock()
 	l.update = info
@@ -65,13 +70,37 @@ func (l *Launcher) CheckForUpdate(ctx context.Context) UpdateInfo {
 
 // InstallUpdate installs the newest pack. A running server is stopped first
 // and started again afterwards; the database is backed up at that start.
-func (l *Launcher) InstallUpdate(ctx context.Context) error {
+func (l *Launcher) InstallUpdate(ctx context.Context, force bool) error {
 	return l.Do(ctx, "Installing the server update", func(ctx context.Context) error {
 		wasRunning := l.ServersRunning()
+		if wasRunning && !force && l.gameOpen() {
+			return ErrGameOpen
+		}
 		if wasRunning {
 			l.stopServer(ctx)
 		}
+		l.updateNow = true
 		if err := l.preparePack(ctx); err != nil {
+			if wasRunning {
+				// Nothing was changed: the server comes back as it was, with
+				// the installed files.
+				l.opts.Offline = true
+				if serr := l.startServer(ctx); serr != nil {
+					return fmt.Errorf("%w; starting the server again also failed: %v", err, serr)
+				}
+				return fmt.Errorf("%w. The server is running again with the files it had", err)
+			}
+			return err
+		}
+		if l.resolveErr != nil {
+			// The check fell back to the installed server: nothing was
+			// updated, and saying so is the honest answer.
+			err := fmt.Errorf("the update could not be downloaded (%v); the installed server %s is unchanged", l.resolveErr, l.manifest.Version)
+			if wasRunning {
+				if serr := l.startServer(ctx); serr != nil {
+					return fmt.Errorf("%w; starting the server again also failed: %v", err, serr)
+				}
+			}
 			return err
 		}
 		l.mu.Lock()
@@ -85,12 +114,19 @@ func (l *Launcher) InstallUpdate(ctx context.Context) error {
 	})
 }
 
-// InstallPack installs or repairs the server files without starting anything.
-func (l *Launcher) InstallPack(ctx context.Context) error {
-	return l.Do(ctx, "Installing the server files", func(ctx context.Context) error {
+// InstallPack installs the newest server files and puts back missing ones,
+// without starting anything. With full, every server file is downloaded and
+// replaced again (the world database and settings are kept).
+func (l *Launcher) InstallPack(ctx context.Context, full bool) error {
+	title := "Installing the server files"
+	if full {
+		title = "Reinstalling the server files"
+	}
+	return l.Do(ctx, title, func(ctx context.Context) error {
 		if l.ServersRunning() {
 			return errors.New("stop the server before installing server files")
 		}
+		l.updateNow, l.reinstall = true, full
 		if err := l.preparePack(ctx); err != nil {
 			return err
 		}
@@ -107,8 +143,22 @@ func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
 		l.src = installedSource{}
 		return installed, nil
 	}
+	if l.Settings.NoAutoUpdate && !l.updateNow && installed != nil && l.complete(installed) {
+		l.src = installedSource{}
+		return installed, nil
+	}
 	l.status("Checking for server updates")
-	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	// Play with a complete server waits briefly for the check and plays with
+	// what is installed when GitHub is slow; a first setup or an update the
+	// player asked for waits longer.
+	wait := 45 * time.Second
+	if installed != nil && !l.updateNow && l.complete(installed) {
+		wait = l.QuickCheck
+		if wait == 0 {
+			wait = 10 * time.Second
+		}
+	}
+	cctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	m, err := l.Source.Resolve(cctx)
 	if err == nil {
@@ -126,6 +176,7 @@ func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
 		return m, nil
 	}
 	if installed != nil && l.complete(installed) {
+		l.resolveErr = err
 		if errors.Is(err, ghrel.ErrRateLimited) {
 			l.logf("Skipped the update check: %v. Using the installed server %s.", err, installed.Version)
 		} else {
@@ -135,6 +186,27 @@ func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
 		return installed, nil
 	}
 	return nil, fmt.Errorf("could not get the server files: %w", err)
+}
+
+// downloadSize is about how much installing m downloads: its components
+// whose files differ from the installed ones (read from disk, so it can run
+// beside a task).
+func (l *Launcher) downloadSize(m *pack.Manifest) int64 {
+	in, err := state.LoadInstalled(l.Paths.InstalledFile())
+	if err != nil {
+		return 0
+	}
+	var n int64
+	for _, c := range m.Components {
+		if c.Optional || (c.ID == pack.CompDatabase && in.DatabaseImported) {
+			continue
+		}
+		if have, ok := in.Components[c.ID]; ok && sameFiles(have, c) {
+			continue
+		}
+		n += c.Size
+	}
+	return n
 }
 
 // newer reports whether pack a was built after pack b.

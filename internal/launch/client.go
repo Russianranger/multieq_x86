@@ -106,8 +106,25 @@ func (l *Launcher) SetClientDir(dir string) error {
 	return l.setClientDir(dir)
 }
 
-func (l *Launcher) ledger() (*eqclient.Ledger, error) {
-	return eqclient.OpenLedger(l.Paths.ClientBackup())
+// ledger opens the record of changed files of the game folder dir. Each
+// folder has its own, so originals never cross between folders.
+func (l *Launcher) ledger(dir string) (*eqclient.Ledger, error) {
+	return eqclient.FolderLedger(l.Paths.ClientBackup(), dir)
+}
+
+func files(n int) string { return plural(n, "file") }
+
+// migrateLedger moves the single record of changed files that MultiEQ 0.2
+// and older kept to the folder it was made for: the one in installed.json,
+// read before anything changes it.
+func (l *Launcher) migrateLedger() {
+	note, err := eqclient.MigrateLegacyLedger(l.Paths.ClientBackup(), l.installed.Client.Dir)
+	switch {
+	case err != nil:
+		l.logf("Could not move the record of changed game files: %v", err)
+	case note != "":
+		l.logf("%s", note)
+	}
 }
 
 func (l *Launcher) gameRunningIn(dir string) bool {
@@ -147,7 +164,7 @@ func (l *Launcher) prepareClientProgramIn(dir string) error {
 		cs.ExePatchedSHA, cs.OverlaySHA, cs.ExportedFor, cs.EqhostTarget = "", "", "", ""
 		cs.LoNDataCopied, cs.XMLWarningFixed = false, false
 	}
-	led, err := l.ledger()
+	led, err := l.ledger(dir)
 	if err != nil {
 		return err
 	}
@@ -198,7 +215,7 @@ func (l *Launcher) prepareClientData(ctx context.Context, force bool) error {
 
 func (l *Launcher) prepareClientDataIn(ctx context.Context, dir string, force bool) error {
 	cs := &l.installed.Client
-	led, err := l.ledger()
+	led, err := l.ledger(dir)
 	if err != nil {
 		return err
 	}
@@ -263,7 +280,7 @@ func (l *Launcher) RestoreClient() (msg string, err error) {
 		if l.gameRunningIn(dir) {
 			return fmt.Errorf("EverQuest is running from %s; close it first", dir)
 		}
-		led, err := l.ledger()
+		led, err := l.ledger(dir)
 		if err != nil {
 			return err
 		}
@@ -273,7 +290,14 @@ func (l *Launcher) RestoreClient() (msg string, err error) {
 		}
 		l.installed.Client = state.ClientState{Dir: dir}
 		_ = l.saveInstalled()
-		msg = fmt.Sprintf("Restored %d files and removed %d added files in %s.", restored, removed, dir)
+		if restored+removed == 0 {
+			msg = fmt.Sprintf("MultiEQ has not changed any files in %s.", dir)
+		} else {
+			msg = fmt.Sprintf("Restored %s and removed %s in %s.", files(restored), files(removed)+" it had added", dir)
+		}
+		for _, other := range eqclient.ChangedFolders(l.Paths.ClientBackup(), dir) {
+			msg += fmt.Sprintf(" MultiEQ also changed %s in %s; choose that folder as the game folder to restore it.", files(other.Files), other.Dir)
+		}
 		l.logf("%s", msg)
 		return nil
 	})
@@ -373,7 +397,21 @@ func (l *Launcher) startGame() error {
 	l.games = append(l.games, g)
 	l.mu.Unlock()
 	l.changed()
-	l.logf("EverQuest is open. At the login screen, type any account name and password: the first login creates the account.")
+	// A game that cannot run (a missing or wrong DLL, a damaged file) closes
+	// within moments of opening; say so rather than "EverQuest is open".
+	settle := l.GameSettle
+	if settle == 0 {
+		settle = 3 * time.Second
+	}
+	select {
+	case <-g.Done():
+		if code := g.ExitCode(); code != 0 {
+			go l.stopAfterGame(g)
+			return fmt.Errorf("EverQuest closed right after it opened (%s). Check the game folder under Settings → Client; details are on the Logs page", exitText(code))
+		}
+	case <-time.After(settle):
+	}
+	l.logf("EverQuest is open. %s", l.LoginAdvice())
 	l.status("EverQuest is running")
 	go l.stopAfterGame(g)
 	return nil

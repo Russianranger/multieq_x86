@@ -45,8 +45,21 @@ browser). Chrome is tried when Edge is missing, then the default browser.
   launcher stops the server and the database and exits. While the game runs
   the server stays up, and the window can be opened again.
 
-The look follows the TRASC Android launcher: Play, Manage, Customize and
-Settings; the Controls drawer; the four themes with per-page artwork.
+The window opens in the player view (`body[data-view=player]`): one page
+that turns the state into a few words and one main action (setup, ready,
+starting with its stage and elapsed time, game open, a failed start with Try
+again and Get help, a world that needs attention, closed normally), with
+Find my character, Help and the world's details. **Advanced** shows the
+launcher laid out like the TRASC Android launcher: Play, Manage, Customize
+and Settings; the Controls drawer. The four themes with their artwork apply
+to both. The view, the theme and the account the player picked in Find my
+character are kept in `settings.json` (`ui`), not in the browser, because
+the window's address changes at every start.
+
+A task result the window has not shown (a failure while the window was
+closed, say) is shown when a window opens; the window acknowledges results it
+showed. Two quick clicks start one task: the server reserves the task slot
+before replying, and the page disables its buttons at the click.
 
 ## The database's life
 
@@ -99,10 +112,34 @@ components afresh, so the zips of two packs never match byte for byte even
 when they hold the same files; the content hash does. The launcher downloads
 only components whose zip and content both differ from what it installed
 (for an unchanged component it only updates its record), into `cache\`, and
-resumes interrupted downloads. A component is unpacked into `.staging\` and
-then swapped in entry by entry; entries a newer version dropped are removed.
+resumes interrupted downloads.
+
+An update goes in all together or not at all:
+
+1. Every changed component is downloaded and checked first. A failure here
+   changes nothing (finished downloads are kept for next time).
+2. Each one is unpacked into `.staging\new\<id>`.
+3. `.staging\swap.json` records, per component, the installed entries that
+   will be moved aside and the new entries that did not exist. Then each
+   component's installed entries are moved to `.staging\old\<id>` and the
+   new ones moved in (renames on the same drive).
+4. If a move fails, everything already moved is put back. If the launcher is
+   stopped in the middle (a power cut), the journal is undone before the
+   next task. Only after the journal is removed are `installed.json` and the
+   pack's manifest updated, so the records never claim files that are not
+   there.
+
 Once the components are in place, `cache\` is emptied except for the world
-database while it waits to be imported.
+database while it waits to be imported. A new MariaDB is noted in
+`installed.json`; at the next start the world is backed up and
+`mariadb-upgrade` updates the system tables.
+
+Play waits 10 seconds for the release check when the installed server is
+complete (and plays it when GitHub is slow); a first setup or an update the
+player asked for waits 45 seconds. With **Install server updates when I press
+Play** off, Play does not look at all. **Repair** puts back missing files
+(it compares records and top-level entries, not file contents); **Reinstall
+all** downloads and replaces every component except the world database.
 
 Server packs are published with `--latest=false`, so "latest release" always
 means the launcher and `releases/latest/download/MultiEQ.exe` stays a fixed
@@ -123,10 +160,12 @@ runtime\perl\    runtime\mariadb\    runtime\client\    runtime\addon-source\   
 database\my.ini  database\client.cnf (root password for the tools)  database\mysql\ (databases)
 server\          programs, eqemu_config.json, login.json, rule-catalog.json, maps\, quests\, shared\, logs\, lon_data\
 backups\         release_peq-<time>-<reason>.sql.gz, rules-pending.json while a migration runs, nektulos\
-client-backup\   originals of every game file changed, and ledger.json
+client-backup\   folder-<hash of the game folder>\ledger.json and files\: originals of every game file changed, one record per game folder
 client-addon\    state.json (switches, source folder, license accepted), dinput8.dll and build.json of the last build
 logs\            launcher.log, console-*.log of every server program, mariadb*.log
-exports\         log bundles made for getting help (passwords removed)
+exports\         help reports and log bundles (passwords, keys and the Windows user name removed)
+players.json     the last known characters and the account name each signs in with
+.staging\        unpacked components and the journal of an update being swapped in
 ```
 
 If `settings.json` is lost, the database password is read back from
@@ -154,10 +193,18 @@ are moved into the world folder on the first start (renames, nothing copied).
    - `dinput8.dll` and the UI files are copied in.
    - String 3146 in `eqstr_us.txt` (the "XML files are not compatible" popup)
      is blanked, because following its advice resets the custom windows.
-   Every file is backed up to `client-backup\` before its first change.
+   Every file is backed up to `client-backup\` before its first change, in
+   a record of that game folder's own: restoring one folder never writes
+   another folder's originals into it. (MultiEQ 0.2 kept one record for all
+   folders; it is moved to the folder `installed.json` names.)
 6. **Database.** `mariadb-install-db` on first run (the generated passwords
-   are saved first); then `mariadbd` with our `my.ini` (127.0.0.1:13306 only). If the `release_peq` database is missing it is
-   imported from the pack. The import strips stray lines at the top of
+   are saved first); then `mariadbd` with our `my.ini` (127.0.0.1:13306 only).
+   Setup never clears a database folder that has files: a folder without
+   MariaDB's own tables stops Play with "Your world needs attention" (the
+   leftover of a first setup that never finished is moved aside instead).
+   If the `release_peq` database is missing it is imported from the pack,
+   but only for a world that was never loaded: a loaded world that is gone
+   stops Play the same way, and the window offers its backups. The import strips stray lines at the top of
    `release-peq.sql` (release-2026-12-01 has four bare lines from a broken
    header comment, twice, which stop `mysql < release-peq.sql` with a syntax
    error). An existing database with characters is never dropped. The `eqemu`
@@ -165,6 +212,8 @@ are moved into the world folder on the first start (renames, nothing copied).
 7. **Configs.** `eqemu_config.json` and `login.json` are rendered from the
    pack's examples, keeping key order and JSON types. The login web API is
    turned off (it listens on every network interface and nothing uses it).
+   The login server creates an account for an unknown name only while the
+   world has no login account yet, or when the owner allows it (Players).
    World's console is kept on 127.0.0.1:9002: the launcher stops the server
    through it.
 8. **Backup** of `release_peq` when the pack changed since the last boot, or
@@ -188,9 +237,18 @@ are moved into the world folder on the first start (renames, nothing copied).
 13. **Boot**, in the order of the fork's `start-servers.bat`: loginserver
     (ready when TCP 5998 accepts), world (TCP 9001), ucs, queryserv,
     `eqlaunch trasc`. Ports owned by another program are reported by name.
-14. **Game.** `eqgame.exe patchme` from the game folder. When the last game
-    window closes the server is stopped (unless turned off); a task still
-    running (an editor query, say) is waited for first.
+    The server counts as running only when world reports a zone server ready
+    (`zonestatus` on its console: "N zones are static zones, N zones are
+    booted zones, N zones available"); world or eqlaunch stopping on the way
+    fails the start. While the server runs, world is asked every 20 seconds;
+    no zone servers twice in a row, or a server program that stopped on its
+    own, is shown as a problem with **Restart**.
+14. **Game.** `eqgame.exe patchme` from the game folder. A game that closes
+    within 3 seconds with an error code is reported as a failure. When the
+    last game window closes the server is stopped (unless turned off); a
+    task still running (an editor query, say) is waited for first. The
+    character list (`players.json`) is refreshed when the server starts and
+    stops, while its database is up anyway.
 
 ## Stopping
 
@@ -201,8 +259,14 @@ Like the Android launcher, the server is stopped so that every zone saves:
    connections are admin). World tells every zone to save (`entity_list.Save()`)
    and shut down, then exits itself.
 3. The launcher waits up to 90 seconds for world and every zone to exit, then
-   ends whatever is left, then the other server programs.
-4. MariaDB is shut down cleanly (`mariadb-admin shutdown`).
+   ends whatever is left, then the other server programs. A stop that had to
+   end zones is reported as a warning, not as done.
+4. After the world's first clean stop (and unless daily backups are off),
+   a first full backup is made while the database is still up.
+5. MariaDB is shut down cleanly (`mariadb-admin shutdown`).
+
+Stop, restart and server updates refuse to run under an open game unless the
+player confirmed it in the window.
 
 Steps that must not be interrupted (stopping, restoring or importing a
 database, the database updates) offer no Cancel in the window.
@@ -263,8 +327,15 @@ rebuilt first, and if that fails the server's add-on is used and Play goes on.
 
 `go test ./...` runs everything that does not need Windows, including the
 whole pipeline against stand-in programs (`internal/launch/testdata/fakebin`,
-which also plays world's console and the database's answers) and a stand-in
-`eqgame.exe` that the spell book patch accepts. The web tests drive the API
+which also plays world's console with its `zonestatus` answer and the
+database's answers) and a stand-in `eqgame.exe` that the spell book patch
+accepts. The stand-in server uses the real server's fixed ports, so test
+processes take turns through a lock (a listening socket on 127.0.0.1:47391).
+The safety tests break things on purpose: a database folder without system
+tables, a missing world, truncated and wrong database files, a failing
+import, a full disk during a backup, a failed download, a failed and an
+interrupted update swap, zones that never come up, and help reports checked
+for planted passwords and user names in every file. The web tests drive the API
 end to end and check that every element the script uses exists in the page. The patch is
 also checked byte for byte against the original JavaScript when Node.js is
 installed. The Windows job in CI runs the same tests on Windows and

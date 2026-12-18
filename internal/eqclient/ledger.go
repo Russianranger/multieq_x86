@@ -10,13 +10,17 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Ledger remembers the original state of every client file the launcher
-// touches, so the client can be put back exactly as it was.
+// touches in one game folder, so that folder can be put back exactly as it
+// was. Each game folder has its own ledger (see FolderLedger): originals from
+// one folder must never be written into another.
 type Ledger struct {
 	path      string
 	backupDir string
+	Dir       string                 `json:"dir,omitempty"` // the game folder
 	Entries   map[string]LedgerEntry `json:"entries"`
 }
 
@@ -48,6 +52,102 @@ func OpenLedger(backupDir string) (*Ledger, error) {
 }
 
 func key(rel string) string { return strings.ToLower(filepath.ToSlash(filepath.Clean(rel))) }
+
+// FolderKey names the backup folder of one game folder. Windows paths are
+// compared without regard to case.
+func FolderKey(clientDir string) string {
+	dir := clientDir
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return "folder-" + sha256Hex([]byte(strings.ToLower(filepath.Clean(dir))))[:16]
+}
+
+// FolderLedger opens the ledger of the game folder clientDir under root.
+func FolderLedger(root, clientDir string) (*Ledger, error) {
+	l, err := OpenLedger(filepath.Join(root, FolderKey(clientDir)))
+	if err != nil {
+		return nil, err
+	}
+	if l.Dir == "" {
+		l.Dir = clientDir
+	}
+	return l, nil
+}
+
+// MigrateLegacyLedger moves the single ledger older versions kept in root
+// (root\ledger.json with root\files) to the folder it belongs to: owner,
+// the game folder the launcher last prepared. Without an owner, or when that
+// folder already has a ledger, it is moved aside where it is never used to
+// restore anything. It returns a note for the log when something moved.
+func MigrateLegacyLedger(root, owner string) (string, error) {
+	legacy := filepath.Join(root, "ledger.json")
+	old, err := OpenLedger(root)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(legacy); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if len(old.Entries) == 0 {
+		os.Remove(legacy)
+		os.Remove(filepath.Join(root, "files")) // only when empty
+		return "", nil
+	}
+	target := ""
+	if owner != "" {
+		target = filepath.Join(root, FolderKey(owner))
+		if _, err := os.Stat(filepath.Join(target, "ledger.json")); err == nil {
+			target = ""
+		}
+	}
+	note := ""
+	if target == "" {
+		target = filepath.Join(root, "unassigned-"+time.Now().Format("20060102-150405"))
+		note = fmt.Sprintf("Kept the original game files from an older MultiEQ in %s; it is not known which game folder they came from, so they are not restored automatically.", target)
+	} else {
+		note = fmt.Sprintf("Moved the record of changed game files to the backup of %s.", owner)
+		old.Dir = owner
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(root, "files")); err == nil {
+		if err := os.Rename(filepath.Join(root, "files"), filepath.Join(target, "files")); err != nil {
+			return "", fmt.Errorf("moving the original game files: %w", err)
+		}
+	}
+	old.path, old.backupDir = filepath.Join(target, "ledger.json"), target
+	if err := old.save(); err != nil {
+		return "", err
+	}
+	return note, os.Remove(legacy)
+}
+
+// ChangedFolder is a game folder with files the launcher changed.
+type ChangedFolder struct {
+	Dir   string
+	Files int
+}
+
+// ChangedFolders lists the game folders under root whose ledgers still hold
+// changes, except the folder except.
+func ChangedFolders(root, except string) []ChangedFolder {
+	skip := FolderKey(except)
+	names, _ := filepath.Glob(filepath.Join(root, "folder-*", "ledger.json"))
+	var out []ChangedFolder
+	for _, name := range names {
+		dir := filepath.Dir(name)
+		if filepath.Base(dir) == skip {
+			continue
+		}
+		if l, err := OpenLedger(dir); err == nil && len(l.Entries) > 0 && l.Dir != "" {
+			out = append(out, ChangedFolder{Dir: l.Dir, Files: len(l.Entries)})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Dir < out[j].Dir })
+	return out
+}
 
 // Touch must be called before the launcher writes clientDir/rel. The first time
 // a file is touched its original (if any) is copied into the backup folder.
@@ -95,6 +195,9 @@ func (l *Ledger) save() error {
 // Restore undoes every change: originals are copied back and files that did not
 // exist before are deleted. The ledger is emptied afterwards.
 func (l *Ledger) Restore(clientDir string) (restored, removed int, err error) {
+	if l.Dir != "" && !strings.EqualFold(filepath.Clean(l.Dir), filepath.Clean(clientDir)) {
+		return 0, 0, fmt.Errorf("the saved original files belong to %s, not %s", l.Dir, clientDir)
+	}
 	keys := make([]string, 0, len(l.Entries))
 	for k := range l.Entries {
 		keys = append(keys, k)

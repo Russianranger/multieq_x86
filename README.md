@@ -3,9 +3,11 @@
 Windows launcher for the **Triptych Triumvirate** EverQuest server
 ([Russianranger/Triptych-Triumvirate](https://github.com/Russianranger/Triptych-Triumvirate)),
 built like the [TRASC Android launcher](https://github.com/Russianranger/trasc-server-android):
-the same Play / Manage / Customize / Settings layout, themes and artwork, on a
-Windows PC. Press **Play** and it downloads the server, sets up its portable
-database, starts it, prepares the game folder and opens EverQuest.
+the same themes and artwork, on a Windows PC. Press **Play** and it downloads
+the server, sets up its portable database, starts it, prepares the game folder
+and opens EverQuest. The window opens on one page with one button; everything
+else (the TRASC Play / Manage / Customize / Settings pages) is under
+**Advanced**.
 
 Only the **Triptych (TRASC Custom)** world is available for now; Traditional
 EQEmu and TAKP are listed as coming later.
@@ -21,11 +23,14 @@ space and downloads about 1.5 GB.
 2. Double-click it. Windows may say the program is from an unknown publisher,
    because it is not code-signed: choose **More info**, then **Run anyway**.
    The launcher opens in its own window (a Microsoft Edge app window).
-3. Choose your EverQuest folder (MultiEQ suggests the ones it finds), then press
-   **Play**. The first time it works for a while: the world database takes
-   several minutes to load. Later starts take seconds.
-4. At the EverQuest login screen, type any account name and password. The
-   first login creates the account; use the same ones next time.
+3. MultiEQ looks for your EverQuest folder and shows the one it found (or
+   **Change folder**). Press **Set up and play**. The first time it works for a
+   while: the world database takes several minutes to load. Later starts take
+   seconds. EverQuest opens once the world has a zone ready.
+4. At the EverQuest login screen, choose an account name and password. The
+   first login creates the account; use the same ones next time. After that,
+   the page says which name to sign in with ("Sign in as oaktrail to find
+   Rowan"), and **Find my character** shows every character with its account.
 
 When you leave the game, the server and its database stop. Closing the
 launcher window also stops them once nobody is playing; while the game runs,
@@ -34,20 +39,53 @@ the server stays up and MultiEQ can be opened again at any time.
 Windows Firewall may ask whether the server programs may use the network.
 For playing on this PC either answer works.
 
+When something goes wrong, the page says so in plain words with **Try again**
+and **Get help**. Get help saves a short report (versions, what failed and the
+end of the recent logs) in the world's `exports` folder for whoever helps you.
+Passwords and your Windows user name are taken out, and nothing is sent
+anywhere.
+
+### Your world is protected
+
+- MultiEQ never deletes a world it cannot open. If the database folder is
+  damaged or the world is missing, Play stops and offers **Review backups**
+  (the damaged folder is kept aside) or, only when you ask, a new world.
+- The first time you leave the game, MultiEQ saves a full backup of the
+  world; after that, one a day and one before every server update.
+- A restore or an import first reads the whole file and shows how many
+  characters it holds, backs up the current world, and puts it back if
+  loading fails.
+- Stopping, restarting or updating the server while EverQuest is open asks
+  first; a stop that had to close zones by force says so.
+- Only the world's first account is created by signing in with a new name;
+  after that a mistyped name is refused instead of opening an empty account
+  (**Advanced → Customize → Players** can allow new names).
+
 ### Updates
 
 **Play** installs a newer server by itself; only what changed is downloaded
 (usually the server programs, about 20 MB; the 1 GB of zone maps only when
-the maps change). When a new MultiEQ is published, the Play page offers
+the maps change). Everything is downloaded and checked before anything is
+replaced, and the new files go in together or not at all, so a failed or
+interrupted update leaves the installed server working. When GitHub does
+not answer within 10 seconds, Play plays the installed server. To decide
+yourself, turn off **Install server updates when I press Play** under
+Advanced → Manage → Updates & builds; the page then offers **Review update**. When a new MultiEQ is published, the Play page offers
 **Update and restart**: MultiEQ downloads the new `MultiEQ.exe`, checks it,
 puts it in place of the old one and opens again. The same is under
 **Manage → Updates & builds**, with **Check for a new MultiEQ**.
 
 ### The window
 
-| Area | What is there |
+The window opens in the **player view**: the world, what it is doing, one
+main button (Set up and play, Play Triptych, Return to game, Try again,
+Review backups), **Find my character**, **Help** and the world's details
+(game folder, server version, last full backup). **Advanced** (top right)
+switches to the full launcher; the choice is remembered.
+
+| Advanced area | What is there |
 | --- | --- |
-| **Play** | the main button (Set up and play, Play Triptych, Return to game) and the world's readiness checklist |
+| **Play** | the main button and the world's readiness checklist |
 | **Controls** (top right) | start, restart and stop the server; start or close the game; Database, Server and Client status |
 | **Manage** | Setup (each step on its own, importing your own database), Server (status, network address for other PCs, zone workers), Updates & builds, Backups & files |
 | **Customize** | Gameplay rules (every server rule with its description, checked before saving), Players (accounts, characters, game master status), Database (SQL editor, tables), Client add-on (build `dinput8.dll` with your own switches) |

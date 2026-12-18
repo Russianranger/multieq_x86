@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -50,7 +51,7 @@ func main() {
 	case "mariadb":
 		client(args)
 	case "mariadb-dump":
-		fmt.Println("-- fake dump")
+		dump(args)
 	case "mariadb-upgrade":
 	case "world":
 		if len(args) > 0 && args[0] == "database:updates" {
@@ -152,6 +153,9 @@ func client(args []string) {
 	}
 	in, _ := io.ReadAll(os.Stdin)
 	sql := string(in)
+	if strings.Contains(sql, "-- FAIL HERE") {
+		fail("ERROR 1062 (23000) at line 70: Duplicate entry '5' for key 'PRIMARY'")
+	}
 	switch {
 	case strings.Contains(sql, "CREATE DATABASE"):
 		if strings.Contains(sql, "\nrelease_peq\n") {
@@ -188,6 +192,25 @@ func client(args []string) {
 		st["rules_saved"] = true
 	case strings.Contains(sql, "READ ONLY"):
 		fmt.Println("answer\n42")
+	case strings.Contains(sql, "HEX(COALESCE(NULLIF(z.long_name"):
+		// The character summary: with the login server's account names, or
+		// (when that join fails) world's account names.
+		login := "oaktrail"
+		if strings.Contains(sql, "login_accounts la") {
+			if os.Getenv("FAKE_NO_LOGIN_JOIN") != "" {
+				fail("ERROR 1054 (42S22): Unknown column 'la.source_loginserver' in 'on clause'")
+			}
+		} else {
+			login = "oaktrail-world"
+		}
+		fmt.Printf("%X\t14\t4\t%X\t%X\t1765900000\n", "Rowan", "Greater Faydark", login)
+		fmt.Printf("%X\t3\t6\t%X\t%X\t1765000000\n", "Thistle", "Qeynos", "sprout")
+	case strings.Contains(sql, "SELECT COUNT(*) FROM `release_peq`.login_accounts"):
+		n := os.Getenv("FAKE_LOGINS")
+		if n == "" {
+			n = "0"
+		}
+		fmt.Println(n)
 	case strings.Contains(sql, "LEFT JOIN `release_peq`.account"):
 		fmt.Printf("5\t%X\t12\t4\t1\t%X\t%X\t2026-12-14 20:00\n", "Ranger", "qeynos", "dad")
 	case strings.Contains(sql, "FROM `release_peq`.account a ORDER BY"):
@@ -211,8 +234,70 @@ func client(args []string) {
 	must(os.WriteFile(stateFile, b, 0o644))
 }
 
+// dump writes what mariadb-dump would: the whole world (with --databases),
+// or some of its tables. The world has 60 tables, 2 accounts and 3
+// characters; FAKE_DUMP_FAIL makes it fail halfway.
+func dump(args []string) {
+	fmt.Println("-- fake dump")
+	if !strings.Contains(strings.Join(args, " "), "--databases") {
+		fmt.Println("CREATE TABLE `rule_values` (`ruleset_id` int);")
+		fmt.Println("INSERT INTO `rule_values` VALUES (1),(2);")
+		return
+	}
+	fmt.Println("CREATE DATABASE /*!32312 IF NOT EXISTS*/ `release_peq`;")
+	fmt.Println("USE `release_peq`;")
+	fmt.Println("CREATE TABLE `account` (`id` int);")
+	fmt.Println("INSERT INTO `account` VALUES (1,'dad'),(2,'kid');")
+	if os.Getenv("FAKE_DUMP_FAIL") != "" {
+		fmt.Fprintln(os.Stderr, "mariadb-dump: Got error: 2013: Lost connection")
+		os.Exit(2)
+	}
+	fmt.Println("CREATE TABLE `character_data` (`id` int);")
+	fmt.Println("INSERT INTO `character_data` VALUES (5,'Rowan'),(6,'Monk'),(7,'Wiz');")
+	for i := 3; i <= 60; i++ {
+		fmt.Printf("CREATE TABLE `t%d` (`id` int);\n", i)
+	}
+}
+
 // console is world's admin console: "worldshutdown now" saves the zones and exits.
+// zoneCount is how many zone servers the fake world reports: FAKE_ZONES_FILE
+// (read at each question, so a test can change it), else FAKE_ZONES, else 2.
+// None are reported during FAKE_ZONE_DELAY (default 1s) after world starts.
+func zoneCount(start time.Time) int {
+	delay, err := time.ParseDuration(os.Getenv("FAKE_ZONE_DELAY"))
+	if err != nil {
+		delay = time.Second
+	}
+	if time.Since(start) < delay {
+		return 0
+	}
+	if f := os.Getenv("FAKE_ZONES_FILE"); f != "" {
+		if b, err := os.ReadFile(f); err == nil {
+			n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			return n
+		}
+	}
+	if v := os.Getenv("FAKE_ZONES"); v != "" {
+		n, _ := strconv.Atoi(v)
+		return n
+	}
+	return 2
+}
+
+// zoneStatus answers "zonestatus" the way world's console does.
+func zoneStatus(n int) string {
+	var b strings.Builder
+	b.WriteString("World Locked: No\r\nZoneservers online:\r\n")
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "#%-3d :: D :: 127.0.0.1:%-5d ::  0 :: 127.0.0.1:%d ::  :: (%d)\r\n", i, 7000+i, 7000+i, 1000+i)
+	}
+	fmt.Fprintf(&b, "%d servers listed. %d servers online.\r\n", n, n)
+	fmt.Fprintf(&b, "0 zones are static zones, 0 zones are booted zones, %d zones available.\n\r> ", n)
+	return b.String()
+}
+
 func console(port string) {
+	start := time.Now()
 	l, err := net.Listen("tcp", "127.0.0.1:"+port)
 	must(err)
 	for {
@@ -229,7 +314,15 @@ func console(port string) {
 					c.Close()
 					return
 				}
-				if strings.TrimSpace(line) == "worldshutdown now" {
+				if strings.TrimSpace(line) == "zonestatus" {
+					if os.Getenv("FAKE_ZONESTATUS_UNKNOWN") != "" {
+						fmt.Fprint(c, "Command not found.\n\r> ")
+					} else {
+						fmt.Fprint(c, zoneStatus(zoneCount(start)))
+					}
+					continue
+				}
+				if strings.TrimSpace(line) == "worldshutdown now" && os.Getenv("FAKE_WORLD_STUCK") == "" {
 					fmt.Println("World is shutting down (fake)")
 					os.WriteFile("fake-clean-shutdown", nil, 0o644)
 					c.Close()
