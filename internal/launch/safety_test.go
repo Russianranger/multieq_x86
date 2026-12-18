@@ -818,3 +818,23 @@ func TestUpdateThatCannotBeDownloadedSaysSo(t *testing.T) {
 	}
 	l.StopServer(ctx)
 }
+
+// The editors and backups need only MariaDB: a server-only install (no game
+// add-ons) can open its database for them.
+func TestServerOnlyInstallOpensItsDatabase(t *testing.T) {
+	fake := launchtest.BuildFake(t)
+	data := t.TempDir()
+	ui := &launchtest.RecUI{}
+	l := newLauncher(t, launchtest.MakePack(t, fake, "v1"), data, ui)
+	ctx := context.Background()
+	if err := l.Launch(ctx, Options{NoClient: true}); err != nil {
+		t.Fatalf("launch: %v\n%s", err, ui.Joined())
+	}
+	l.StopServer(ctx)
+	// A new launcher on the same world, as a later multieqctl run is.
+	l2 := newLauncher(t, t.TempDir(), data, &launchtest.RecUI{})
+	if _, err := l2.BackupNow(ctx); err != nil {
+		t.Fatalf("backup on a server-only install: %v", err)
+	}
+	l2.StopServers(ctx)
+}

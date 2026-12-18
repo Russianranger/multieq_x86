@@ -268,8 +268,13 @@ func (l *Launcher) maintenanceDB(ctx context.Context) error {
 	if !l.installed.DatabaseInitialized && !l.dbInstance().Initialized() {
 		return errors.New("there is no database yet: press Play (or Start server) once to set it up")
 	}
-	if l.manifest == nil || !l.complete(l.manifest) {
+	// Only MariaDB itself is needed (a server-only install has no game
+	// add-ons, say).
+	if l.manifest == nil {
 		return errors.New("the server files are not installed yet: press Play (or Start server) once")
+	}
+	if c, ok := l.manifest.Component(pack.CompMariaDB); !ok || l.needsInstall(c) {
+		return errors.New("MariaDB is not installed completely: press Play (or Start server) once, or repair the server files")
 	}
 	return l.startDatabase(ctx, DBMaintenance)
 }
