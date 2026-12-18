@@ -180,6 +180,8 @@ type Installer struct {
 	Log      func(string)
 	// ExtractMSI unpacks an .msi into target. Default: msiexec /a (Windows).
 	ExtractMSI func(ctx context.Context, msi, target string) error
+
+	downloaded int64 // bytes fetched by Install, for the log
 }
 
 type payload struct {
@@ -636,7 +638,7 @@ func (in *Installer) Install(ctx context.Context, p *Plan) (Toolchain, error) {
 	if _, err := Load(in.Dir); err != nil {
 		return t, err
 	}
-	in.log("Microsoft C++ compiler %s and Windows SDK %s are ready.", t.MSVC, t.SDK)
+	in.log("Microsoft C++ compiler %s and Windows SDK %s are ready (downloaded %s, %s on disk).", t.MSVC, t.SDK, megabytes(in.downloaded), megabytes(dirSize(in.Dir)))
 	return t, nil
 }
 
@@ -700,6 +702,7 @@ func (in *Installer) fetch(ctx context.Context, pl payload) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", err
 	}
+	in.downloaded += done
 	if got := hex.EncodeToString(h.Sum(nil)); pl.SHA256 != "" && !strings.EqualFold(got, pl.SHA256) {
 		os.Remove(dest)
 		return "", fmt.Errorf("%s did not download correctly (checksum mismatch); try again", name)
@@ -778,6 +781,21 @@ func isHex(s string) bool {
 		}
 	}
 	return s != ""
+}
+
+func megabytes(n int64) string { return fmt.Sprintf("%d MB", (n+(1<<19))>>20) }
+
+func dirSize(dir string) int64 {
+	var n int64
+	filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if fi, err := d.Info(); err == nil {
+				n += fi.Size()
+			}
+		}
+		return nil
+	})
+	return n
 }
 
 // newestDir returns the highest-versioned folder name in dir.
