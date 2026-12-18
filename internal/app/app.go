@@ -328,10 +328,12 @@ func Updater(s *state.Settings) *selfupdate.Updater {
 	}
 	api := &http.Client{Timeout: 30 * time.Second}
 	return &selfupdate.Updater{
-		Repo:     func() string { return strings.TrimSpace(s.ReleaseRepo) },
-		Current:  buildinfo.Version,
-		Exe:      exe,
-		Releases: &ghrel.Client{HTTP: api, UserAgent: buildinfo.UserAgent()},
+		Repo:    func() string { return strings.TrimSpace(s.ReleaseRepo) },
+		Current: buildinfo.Version,
+		Exe:     exe,
+		// MULTIEQ_GITHUB_API points the update check elsewhere (the CI test
+		// of the update serves releases locally).
+		Releases: &ghrel.Client{HTTP: api, UserAgent: buildinfo.UserAgent(), BaseURL: os.Getenv("MULTIEQ_GITHUB_API")},
 		Download: &fetch.Downloader{HTTP: &http.Client{}, UserAgent: buildinfo.UserAgent()},
 		HTTP:     api,
 	}

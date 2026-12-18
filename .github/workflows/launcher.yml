@@ -62,6 +62,56 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($p.ExitCode -ne 0) { throw "the window self test failed (exit code $($p.ExitCode))" }
           if (-not (Select-String -Path $report -Pattern 'drew the window' -Quiet)) { throw 'no browser loaded the window' }
+      - name: Launcher update end to end (MultiEQ 0.0.1 updates itself to 0.0.2 from a local release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'update-test'
+          $srv = Join-Path $root 'srv'
+          $rel = Join-Path $srv 'repos\Russianranger\multieq_x86\releases'
+          New-Item -ItemType Directory -Force $root, (Join-Path $srv 'dl'), $rel | Out-Null
+          $ver = 'github.com/Russianranger/multieq_x86/internal/buildinfo.Version'
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X $ver=0.0.1" -o "$root\MultiEQ.exe" ./cmd/multieq
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X $ver=0.0.2" -o "$srv\dl\MultiEQ.exe" ./cmd/multieq
+          New-Item -ItemType File "$root\MultiEQ.portable" | Out-Null
+          $new = Get-Item "$srv\dl\MultiEQ.exe"
+          $sum = (Get-FileHash $new.FullName -Algorithm SHA256).Hash.ToLower()
+          $port = 8765
+          @{ tag_name = 'launcher-v0.0.2'; html_url = 'https://example.invalid/release'; published_at = (Get-Date).ToUniversalTime().ToString('o')
+             assets = @(@{ name = 'MultiEQ.exe'; size = $new.Length; digest = "sha256:$sum"; browser_download_url = "http://127.0.0.1:$port/dl/MultiEQ.exe" }) } |
+            ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM (Join-Path $rel 'latest')
+          $web = Start-Process python -ArgumentList '-m', 'http.server', $port, '--bind', '127.0.0.1', '--directory', $srv -PassThru -WindowStyle Hidden
+          $env:MULTIEQ_GITHUB_API = "http://127.0.0.1:$port"
+          $old = Start-Process "$root\MultiEQ.exe" -PassThru
+          $runFile = "$root\MultiEQ-data\run\ui.json"
+          $log = "$root\MultiEQ-data\worlds\triptych\logs\launcher.log"
+          try {
+            for ($i = 0; $i -lt 60 -and -not (Test-Path $runFile); $i++) { Start-Sleep 1 }
+            $run = Get-Content $runFile | ConvertFrom-Json
+            $h = @{ 'X-MultiEQ-Token' = $run.token }
+            $base = "http://127.0.0.1:$($run.port)"
+            $info = Invoke-RestMethod -Method Post "$base/api/app/check" -Headers $h -ContentType 'application/json' -Body '{}'
+            if (-not $info.newer -or $info.available -ne '0.0.2' -or -not $info.supported) { throw "the check did not offer 0.0.2: $($info | ConvertTo-Json -Compress)" }
+            Invoke-RestMethod -Method Post "$base/api/app/update" -Headers $h -ContentType 'application/json' -Body '{}' | Out-Null
+            if (-not $old.WaitForExit(120000)) { throw 'the old launcher did not exit after the update' }
+            $run2 = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              if (Test-Path $runFile) { $r = Get-Content $runFile -ErrorAction SilentlyContinue | ConvertFrom-Json; if ($r -and $r.pid -ne $run.pid) { $run2 = $r; break } }
+              Start-Sleep 1
+            }
+            if (-not $run2) { throw 'the updated launcher did not start' }
+            $v = (& "$root\MultiEQ.exe" -version | Out-String).Trim()
+            if ($v -ne '0.0.2') { throw "MultiEQ.exe reports '$v' after the update" }
+            for ($i = 0; $i -lt 60 -and (Test-Path "$root\MultiEQ.exe.old"); $i++) { Start-Sleep 1 }
+            if (Test-Path "$root\MultiEQ.exe.old") { throw 'MultiEQ.exe.old was not removed by the new launcher' }
+            $text = Get-Content $log -Raw
+            if ($text -notmatch 'Updated MultiEQ from 0\.0\.1 to 0\.0\.2' -or $text -notmatch 'MultiEQ 0\.0\.2 ') { throw 'the launcher log does not show the update' }
+            Write-Host "PASS: 0.0.1 downloaded 0.0.2, swapped it in, exited; 0.0.2 (pid $($run2.pid)) took over and removed the old program."
+          } finally {
+            if (Test-Path $log) { Get-Content $log }
+            Get-Process MultiEQ -ErrorAction SilentlyContinue | Stop-Process -Force
+            Stop-Process -Id $web.Id -Force -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: launcher
