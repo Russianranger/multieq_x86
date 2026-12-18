@@ -156,6 +156,10 @@ func client(args []string) {
 	if strings.Contains(sql, "-- FAIL HERE") {
 		fail("ERROR 1062 (23000) at line 70: Duplicate entry '5' for key 'PRIMARY'")
 	}
+	if strings.Contains(sql, ".launcher (name,dynamics)") {
+		// The zone count the launcher keeps for eqlaunch, for tests to read.
+		os.WriteFile(filepath.Join(filepath.Dir(cfg), "fake-launcher.sql"), in, 0o644)
+	}
 	switch {
 	case strings.Contains(sql, "CREATE DATABASE"):
 		if strings.Contains(sql, "\nrelease_peq\n") {

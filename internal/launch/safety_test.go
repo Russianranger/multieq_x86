@@ -838,3 +838,37 @@ func TestServerOnlyInstallOpensItsDatabase(t *testing.T) {
 	}
 	l2.StopServers(ctx)
 }
+
+// eqlaunch gets 15 zone workers by default; a world from an older launcher
+// still on the old default of 4 moves to 15.
+func TestZoneWorkersDefault(t *testing.T) {
+	fake := launchtest.BuildFake(t)
+	data := t.TempDir()
+	ui := &launchtest.RecUI{}
+	l := newLauncher(t, launchtest.MakePack(t, fake, "v1"), data, ui)
+	// settings.json as MultiEQ 0.3.0 left it (four workers, no revision),
+	// loaded as the app loads it.
+	old := *l.Settings
+	old.Workers, old.Revision = 4, 0
+	path := filepath.Join(data, "settings.json")
+	if err := state.SaveJSON(path, &old); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := state.LoadSettings(path, "triptych")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Settings = loaded
+	if l.Settings.Workers != state.DefaultWorkers || state.DefaultWorkers != 15 {
+		t.Fatalf("workers after loading 0.3.0 settings: %d", l.Settings.Workers)
+	}
+	ctx := context.Background()
+	if err := l.StartServer(ctx); err != nil {
+		t.Fatalf("start: %v\n%s", err, ui.Joined())
+	}
+	defer l.StopServer(ctx)
+	sql, err := os.ReadFile(filepath.Join(l.Paths.DBConf(), "fake-launcher.sql"))
+	if err != nil || !strings.Contains(string(sql), "VALUES ('trasc',15)") {
+		t.Fatalf("zone count written for eqlaunch: %q %v", sql, err)
+	}
+}
