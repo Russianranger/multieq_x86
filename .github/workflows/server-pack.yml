@@ -46,7 +46,8 @@ concurrency:
 
 env:
   TRIPTYCH_REPO: ${{ inputs.triptych_repo || 'Russianranger/Triptych-Triumvirate' }}
-  TRIPTYCH_REF: ${{ inputs.triptych_ref || 'main' }}
+  # Evidence-only branch (never merged): a push builds the reviewed commit.
+  TRIPTYCH_REF: ${{ inputs.triptych_ref || 'bbb9a0b4d5975bf288918baa66e2ee2b78372307' }}
   # Packs built from main are stable releases; from other branches, test builds.
   CHANNEL: ${{ inputs.channel || (github.ref == 'refs/heads/main' && 'stable' || 'test') }}
 
@@ -337,9 +338,95 @@ jobs:
           path: dist/manifest.json
           retention-days: 3
 
+  upgrade:
+    name: Upgrade a world from the stable pack to this build
+    needs: [resolve, build-server, build-client, content, runtimes]
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      OLD_PACK: server-20261219-28-ae16ef0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pack-*
+          path: dist
+          merge-multiple: true
+      - name: Write manifest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -E '^[A-Z0-9_]+=' packaging/versions.env | tr -d '\r' > versions.sh
+          source versions.sh
+          go run ./cmd/packtool manifest -dir dist -version "${{ needs.resolve.outputs.version }}" -channel "$CHANNEL" \
+            -source-repo "$TRIPTYCH_REPO" -source-ref "$TRIPTYCH_REF" -source-commit "${{ needs.resolve.outputs.commit }}" \
+            -component-version "perl=$PERL_VERSION" -component-version "mariadb=$MARIADB_VERSION" \
+            -component-version "database=$DB_TAG"
+      - name: Download the stable pack the world starts on
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$OLD_PACK" --repo "$GITHUB_REPOSITORY" --dir dist-old
+          ls -l dist-old
+          df -h /c /d 2>/dev/null || true
+      - name: Build multieqctl
+        shell: pwsh
+        run: |
+          go build -o multieqctl.exe ./cmd/multieqctl
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+      - name: 1. Install and boot the stable pack (ae16ef0)
+        shell: pwsh
+        run: |
+          ./multieqctl.exe -data 'D:\upg' -settings 'D:\upg-settings.json' -pack-dir dist-old -no-client -smoke 120s launch
+          $code = $LASTEXITCODE
+          New-Item -ItemType Directory -Force evidence\1-stable | Out-Null
+          Copy-Item -Recurse -Force -ErrorAction SilentlyContinue D:\upg\logs, D:\upg\server\logs evidence\1-stable
+          Get-ChildItem D:\upg\server\shared -ErrorAction SilentlyContinue | Format-Table Name, Length | Out-String | Set-Content evidence\1-stable\shared.txt
+          if ($code -ne 0) { throw "the stable pack did not boot (exit code $code)" }
+      - name: 2. Update the same world to this build and boot
+        shell: pwsh
+        run: |
+          ./multieqctl.exe -data 'D:\upg' -settings 'D:\upg-settings.json' -pack-dir dist -no-client -smoke 120s launch
+          $code = $LASTEXITCODE
+          New-Item -ItemType Directory -Force evidence\2-update | Out-Null
+          Copy-Item -Recurse -Force -ErrorAction SilentlyContinue D:\upg\logs, D:\upg\server\logs evidence\2-update
+          Get-ChildItem D:\upg\server\shared -ErrorAction SilentlyContinue | Format-Table Name, Length | Out-String | Set-Content evidence\2-update\shared.txt
+          if ($code -ne 0) { throw "the updated world did not boot (exit code $code)" }
+      - name: 3. Start again with no pack change (item cache reused)
+        shell: pwsh
+        run: |
+          ./multieqctl.exe -data 'D:\upg' -settings 'D:\upg-settings.json' -pack-dir dist -no-client -smoke 120s launch
+          $code = $LASTEXITCODE
+          New-Item -ItemType Directory -Force evidence\3-restart | Out-Null
+          Copy-Item -Recurse -Force -ErrorAction SilentlyContinue D:\upg\logs, D:\upg\server\logs evidence\3-restart
+          if ($code -ne 0) { throw "the second start failed (exit code $code)" }
+      - name: 4. Back up, change and restore the updated world
+        shell: pwsh
+        run: |
+          ./multieqctl.exe -data 'D:\upg' -settings 'D:\upg-settings.json' -pack-dir dist backup-check
+          if ($LASTEXITCODE -ne 0) { throw "the backup round trip failed (exit code $LASTEXITCODE)" }
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-evidence
+          path: |
+            evidence
+            D:\upg\logs
+            D:\upg\server\logs
+          retention-days: 14
+          if-no-files-found: ignore
+
   publish:
     name: Publish the release
-    needs: [resolve, smoke]
+    needs: [resolve, smoke, upgrade]
+    # Evidence-only branch: nothing is published.
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
