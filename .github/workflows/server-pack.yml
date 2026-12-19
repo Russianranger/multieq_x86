@@ -47,7 +47,7 @@ concurrency:
 env:
   TRIPTYCH_REPO: ${{ inputs.triptych_repo || 'Russianranger/Triptych-Triumvirate' }}
   # Evidence-only branch (never merged): a push builds the reviewed commit.
-  TRIPTYCH_REF: ${{ inputs.triptych_ref || 'dcdd0b40a60bc19a50214d471db3291226dd50dc' }}
+  TRIPTYCH_REF: ${{ inputs.triptych_ref || '2b7b7929acbc432e68a1001038fd97883781e952' }}
   # Packs built from main are stable releases; from other branches, test builds.
   CHANNEL: ${{ inputs.channel || (github.ref == 'refs/heads/main' && 'stable' || 'test') }}
 
