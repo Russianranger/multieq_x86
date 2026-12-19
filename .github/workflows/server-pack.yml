@@ -1,30 +1,11 @@
 name: Server pack
 
-# Builds a Windows x64 server pack from the Triptych fork and publishes it as a
-# release of this repository (tag server-<date>-<run>-<commit>), which the
-# launcher downloads. Every pack is booted on a Windows runner with the console
-# launcher before it is published.
-#
-# Run it from the Actions tab ("Run workflow") to build a branch or tag of the
-# fork. Pushes that touch the packaging or the code the boot test runs build a
-# pack: a stable one from main, a test one from claude/** branches.
+# Disposable upgrade test only. This branch does not publish releases.
+# The upgrade runner adds sample data after installing the stable pack.
 
 on:
-  workflow_dispatch:
-    inputs:
-      triptych_repo:
-        description: Triptych repository to build
-        default: Russianranger/Triptych-Triumvirate
-      triptych_ref:
-        description: Branch, tag or commit to build
-        default: main
-      channel:
-        description: "test: published as a pre-release (only launchers set to use test builds see it). stable: everyone gets it."
-        type: choice
-        options: [test, stable]
-        default: test
   push:
-    branches: ['claude/**', 'main']
+    branches: ['claude/review-reliability-evidence']
     paths:
       - 'packaging/**'
       - '.github/workflows/server-pack.yml'
@@ -41,15 +22,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: server-pack-${{ github.ref }}
+  group: server-pack-upgrade-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  TRIPTYCH_REPO: ${{ inputs.triptych_repo || 'Russianranger/Triptych-Triumvirate' }}
-  # Evidence-only branch (never merged): a push builds the reviewed commit.
-  TRIPTYCH_REF: ${{ inputs.triptych_ref || '2b7b7929acbc432e68a1001038fd97883781e952' }}
-  # Packs built from main are stable releases; from other branches, test builds.
-  CHANNEL: ${{ inputs.channel || (github.ref == 'refs/heads/main' && 'stable' || 'test') }}
+  TRIPTYCH_REPO: Russianranger/Triptych-Triumvirate
+  TRIPTYCH_REF: c54e2c23907b6411d9815aebdbc7e550c87a1e57
+  CHANNEL: test
 
 jobs:
   resolve:
@@ -388,6 +367,10 @@ jobs:
           Copy-Item -Recurse -Force -ErrorAction SilentlyContinue D:\upg\logs, D:\upg\server\logs evidence\1-stable
           Get-ChildItem D:\upg\server\shared -ErrorAction SilentlyContinue | Format-Table Name, Length | Out-String | Set-Content evidence\1-stable\shared.txt
           if ($code -ne 0) { throw "the stable pack did not boot (exit code $code)" }
+      - name: Create and verify a character and mercenary on the stable pack
+        env:
+          MULTIEQ_UPGRADE_PHASE: seed
+        run: go test -count=1 -timeout=14m -v -run '^TestSavedCharacter$' ./packaging/upgradecheck
       - name: 2. Update the same world to this build and boot
         shell: pwsh
         run: |
@@ -397,6 +380,10 @@ jobs:
           Copy-Item -Recurse -Force -ErrorAction SilentlyContinue D:\upg\logs, D:\upg\server\logs evidence\2-update
           Get-ChildItem D:\upg\server\shared -ErrorAction SilentlyContinue | Format-Table Name, Length | Out-String | Set-Content evidence\2-update\shared.txt
           if ($code -ne 0) { throw "the updated world did not boot (exit code $code)" }
+      - name: Check the same character after the pack upgrade
+        env:
+          MULTIEQ_UPGRADE_PHASE: update
+        run: go test -count=1 -timeout=14m -v -run '^TestSavedCharacter$' ./packaging/upgradecheck
       - name: 3. Start again with no pack change (item cache reused)
         shell: pwsh
         run: |
@@ -405,11 +392,19 @@ jobs:
           New-Item -ItemType Directory -Force evidence\3-restart | Out-Null
           Copy-Item -Recurse -Force -ErrorAction SilentlyContinue D:\upg\logs, D:\upg\server\logs evidence\3-restart
           if ($code -ne 0) { throw "the second start failed (exit code $code)" }
+      - name: Check the same character after a clean restart
+        env:
+          MULTIEQ_UPGRADE_PHASE: restart
+        run: go test -count=1 -timeout=14m -v -run '^TestSavedCharacter$' ./packaging/upgradecheck
       - name: 4. Back up, change and restore the updated world
         shell: pwsh
         run: |
           ./multieqctl.exe -data 'D:\upg' -settings 'D:\upg-settings.json' -pack-dir dist backup-check
           if ($LASTEXITCODE -ne 0) { throw "the backup round trip failed (exit code $LASTEXITCODE)" }
+      - name: Restore changed player data and verify it in MultiEQ
+        env:
+          MULTIEQ_UPGRADE_PHASE: restore
+        run: go test -count=1 -timeout=14m -v -run '^TestSavedCharacter$' ./packaging/upgradecheck
       - name: Collect the evidence
         if: always()
         shell: pwsh
@@ -425,63 +420,3 @@ jobs:
           path: evidence
           retention-days: 14
           if-no-files-found: ignore
-
-  publish:
-    name: Publish the release
-    needs: [resolve, smoke, upgrade]
-    # Evidence-only branch: nothing is published.
-    if: false
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: pack-*
-          path: dist
-          merge-multiple: true
-      - name: Verify
-        run: go run ./cmd/packtool verify -dir dist
-      - name: Create release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.resolve.outputs.version }}
-          COMMIT: ${{ needs.resolve.outputs.commit }}
-        run: |
-          set -euo pipefail
-          source <(grep -E '^[A-Z0-9_]+=' packaging/versions.env)
-          pre=()
-          if [ "$CHANNEL" != "stable" ]; then pre=(--prerelease); fi
-          cat > notes.md <<EOF
-          Triptych Triumvirate server for Windows x64, built from [$TRIPTYCH_REPO@${COMMIT:0:7}](https://github.com/$TRIPTYCH_REPO/commit/$COMMIT) (\`$TRIPTYCH_REF\`).
-          The MultiEQ launcher installs this automatically; there is nothing to download by hand.
-
-          | Component | Version |
-          | --- | --- |
-          | Server programs, maps, quests, client add-on | $VERSION |
-          | Strawberry Perl | $PERL_VERSION |
-          | MariaDB | $MARIADB_VERSION |
-          | World database (first install only) | $DB_REPO $DB_TAG |
-
-          Sources: [Triptych server and client add-on]($GITHUB_SERVER_URL/$TRIPTYCH_REPO/tree/$COMMIT) (GPL-3.0 server, MIT add-on),
-          [MariaDB](https://mariadb.org/download/) (GPL-2.0), [Strawberry Perl](https://strawberryperl.com/) (Artistic/GPL).
-          Booted on a Windows runner before publishing.
-          EOF
-          publish() {
-            gh release create "$VERSION" dist/*.zip dist/manifest.json \
-              --repo "$GITHUB_REPOSITORY" --target "$1" \
-              --title "Server pack $VERSION" --notes-file notes.md --latest=false "${pre[@]}"
-          }
-          # GitHub will not let this workflow tag a commit that changes a
-          # workflow file once that commit is no longer a branch head; the
-          # pack is then tagged at the branch head (the launcher only reads
-          # the release's files, and the notes name the commit built).
-          if ! publish "$GITHUB_SHA"; then
-            echo "::warning::Could not tag ${GITHUB_SHA::7}; tagging the head of $GITHUB_REF_NAME instead"
-            publish "$GITHUB_REF_NAME"
-          fi
-          echo "Published [$VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION)" >> "$GITHUB_STEP_SUMMARY"
