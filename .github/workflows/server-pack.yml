@@ -47,7 +47,7 @@ concurrency:
 env:
   TRIPTYCH_REPO: ${{ inputs.triptych_repo || 'Russianranger/Triptych-Triumvirate' }}
   # Evidence-only branch (never merged): a push builds the reviewed commit.
-  TRIPTYCH_REF: ${{ inputs.triptych_ref || 'bbb9a0b4d5975bf288918baa66e2ee2b78372307' }}
+  TRIPTYCH_REF: ${{ inputs.triptych_ref || 'dcdd0b40a60bc19a50214d471db3291226dd50dc' }}
   # Packs built from main are stable releases; from other branches, test builds.
   CHANNEL: ${{ inputs.channel || (github.ref == 'refs/heads/main' && 'stable' || 'test') }}
 
@@ -100,17 +100,6 @@ jobs:
       - name: Load pinned versions
         shell: bash
         run: grep -E '^[A-Z0-9_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
-      # Evidence only: the reviewer's proposed one-line fix for strict transactions
-      # on a borrowed connection (content_db.SetMySQL), so the rest of the boot
-      # and upgrade can be observed. Not part of the reviewed branch.
-      - name: Apply the proposed DBcore fix (evidence only)
-        shell: bash
-        run: |
-          set -euo pipefail
-          f=triptych/Release-NMS-Server/common/dbcore.cpp
-          perl -0pi -e 's/(if \(pStatus != Connected\) \{\r?\n\t\tif \(m_strict_transaction_active)\) \{/$1 \&\& mysqlOwner) {/' "$f"
-          test "$(grep -c 'm_strict_transaction_active && mysqlOwner' "$f")" = 1
-          grep -n -B2 -A4 'm_strict_transaction_active && mysqlOwner' "$f"
       # strawberryperl.com is sometimes unreachable from the runners: the
       # checked zip is kept in the Actions cache once it has been downloaded.
       - name: Cache Strawberry Perl ${{ env.PERL_VERSION }}
