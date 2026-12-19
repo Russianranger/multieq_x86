@@ -100,6 +100,17 @@ jobs:
       - name: Load pinned versions
         shell: bash
         run: grep -E '^[A-Z0-9_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
+      # Evidence only: the reviewer's proposed one-line fix for strict transactions
+      # on a borrowed connection (content_db.SetMySQL), so the rest of the boot
+      # and upgrade can be observed. Not part of the reviewed branch.
+      - name: Apply the proposed DBcore fix (evidence only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          f=triptych/Release-NMS-Server/common/dbcore.cpp
+          perl -0pi -e 's/(if \(pStatus != Connected\) \{\r?\n\t\tif \(m_strict_transaction_active)\) \{/$1 \&\& mysqlOwner) {/' "$f"
+          test "$(grep -c 'm_strict_transaction_active && mysqlOwner' "$f")" = 1
+          grep -n -B2 -A4 'm_strict_transaction_active && mysqlOwner' "$f"
       # strawberryperl.com is sometimes unreachable from the runners: the
       # checked zip is kept in the Actions cache once it has been downloaded.
       - name: Cache Strawberry Perl ${{ env.PERL_VERSION }}
