@@ -1,0 +1,37 @@
+Triptych PR 7 | MultiEQ test pack | Windows 10 or 11 x64
+
+This copy runs from its own folder. It uses the server files in this download
+and a new TestWorld folder beside them. Your normal launcher stays on its
+current channel. The test account and character used in CI are not included.
+
+First start
+
+1. Stop your other local EverQuest servers and quit MultiEQ. They use the same
+   ports. Extract the outer archive into a new, writable folder with a short
+   path such as C:\MEQ-Test. Leave all component ZIP files inside it intact.
+   Allow at least 6 GB free after extraction, plus room for your game copy.
+2. Double-click Check-Server.cmd. The first start imports the world and can
+   take several minutes. Wait for "Smoke test passed". The server stops
+   automatically. You can repeat this check without the game client.
+3. To play, copy your own complete Rain of Fear 2 client into a new RoF2
+   folder here. You should see C:\MEQ-Test\RoF2\eqgame.exe. Use a real copy,
+   never a link to your regular client. MultiEQ changes files in that folder.
+4. Double-click Play-Test.cmd. Keep the console open. Make a local test login
+   and use the same login on every visit. Create a character in this world.
+   When done, log out of the game and close it, then press Ctrl+C in the
+   console to end the launcher. Allow the server to finish shutting down.
+
+In-game check before sharing
+
+- Note the character name and zone. Pick up an item, move it to a new slot
+  and record the amount of money in your inventory and bank.
+- Start a quest, make progress and change zones. If available, hire a
+  mercenary and record its stance. Check that you can suspend and resume it.
+- Log out and shut down fully. Run Play-Test.cmd again, sign in to the same
+  account and check the saved items, money, quest progress and mercenary.
+- Record any difference and keep TestWorld\logs and TestWorld\server\logs
+  for review. Review logs before sharing. Keep your real world separate.
+
+The console launcher uses manifest.json to check each installed component.
+SHA256SUMS.txt lists the supplied files. The exact Triptych source revision
+is in manifest.json under source.commit. This pack is for testing only.

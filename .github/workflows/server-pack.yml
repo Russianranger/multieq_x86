@@ -27,7 +27,7 @@ concurrency:
 
 env:
   TRIPTYCH_REPO: Russianranger/Triptych-Triumvirate
-  TRIPTYCH_REF: c54e2c23907b6411d9815aebdbc7e550c87a1e57
+  TRIPTYCH_REF: c53e9c22b8b99e58938c25a459fce2e99e4312cb
   CHANNEL: test
 
 jobs:
@@ -279,18 +279,24 @@ jobs:
             -component-version "perl=$PERL_VERSION" -component-version "mariadb=$MARIADB_VERSION" \
             -component-version "database=$DB_TAG"
           ls -l dist
-      - name: Install and boot with multieqctl
+      - name: Test the console helpers on a fresh Windows installation
         shell: pwsh
         run: |
-          go build -o multieqctl.exe ./cmd/multieqctl
+          go build -o dist/multieqctl.exe ./cmd/multieqctl
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-          ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' `
-            -pack-dir dist -no-client -smoke 120s launch
-          if ($LASTEXITCODE -ne 0) { throw "the pack did not boot (exit code $LASTEXITCODE)" }
+          foreach ($file in 'Check-Server.cmd', 'Play-Test.cmd', 'START-HERE.txt') {
+            Get-Content "packaging/upgradecheck/testpack/$file" | Set-Content -Encoding ascii "dist/$file"
+          }
+          Copy-Item -Recurse dist 'D:\MEQ-Test'
+          # The play script must stop if the user's separate game copy is absent.
+          cmd.exe /d /c D:\MEQ-Test\Play-Test.cmd --ci
+          if ($LASTEXITCODE -ne 3) { throw 'missing client was not handled correctly' }
+          cmd.exe /d /c D:\MEQ-Test\Check-Server.cmd --ci
+          if ($LASTEXITCODE -ne 0) { throw "boot failed (exit code $LASTEXITCODE)" }
       - name: Back up, change and restore the world with the real MariaDB
         shell: pwsh
         run: |
-          ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' -pack-dir dist backup-check
+          ./dist/multieqctl.exe -data 'D:\MEQ-Test\TestWorld' -pack-dir dist backup-check
           if ($LASTEXITCODE -ne 0) { throw "the backup round trip failed (exit code $LASTEXITCODE)" }
       - name: Build the client add-on from the pack's source with the compiler from Microsoft
         # What "Build and install" does on a player's PC. It does not hold up
@@ -298,8 +304,8 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' -pack-dir dist `
-            -accept-msvc-license -addon-out 'D:\multieq-smoke\dinput8-local.dll' build-addon
+          ./dist/multieqctl.exe -data 'D:\MEQ-Test\TestWorld' -pack-dir dist `
+            -accept-msvc-license -addon-out 'D:\MEQ-Test\TestWorld\dinput8-local.dll' build-addon
           if ($LASTEXITCODE -ne 0) { throw "the add-on did not build (exit code $LASTEXITCODE)" }
       - name: Keep the logs
         if: always()
@@ -307,14 +313,20 @@ jobs:
         with:
           name: smoke-logs
           path: |
-            D:\multieq-smoke\logs
-            D:\multieq-smoke\server\logs
+            D:\MEQ-Test\TestWorld\logs
+            D:\MEQ-Test\TestWorld\server\logs
           retention-days: 14
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: pack-manifest
-          path: dist/manifest.json
+          path: |
+            dist/manifest.json
+            dist/multieqctl.exe
+            dist/Check-Server.cmd
+            dist/Play-Test.cmd
+            dist/START-HERE.txt
+          if-no-files-found: error
           retention-days: 3
 
   upgrade:
@@ -420,3 +432,47 @@ jobs:
           path: evidence
           retention-days: 14
           if-no-files-found: ignore
+
+  assemble:
+    name: Assemble the verified test pack
+    needs: [resolve, smoke, upgrade]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pack-*
+          path: dist
+          merge-multiple: true
+      - name: Check component hashes and the exact merged source
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          set -euo pipefail
+          go run ./cmd/packtool verify -dir dist
+          cd dist
+          test "$COMMIT" = "$TRIPTYCH_REF"
+          jq -e --arg sha "$COMMIT" --arg repo "$TRIPTYCH_REPO" --arg tag "$VERSION" \
+            '.channel == "test" and .version == $tag and .source.repo == $repo and .source.commit == $sha' manifest.json
+          # Limit the bundle to the manifest, its components and tested helpers.
+          { jq -r '.components[].file' manifest.json
+            printf '%s\n' manifest.json multieqctl.exe Check-Server.cmd Play-Test.cmd START-HERE.txt
+          } | LC_ALL=C sort > ../expected
+          find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort > ../actual
+          diff -u ../expected ../actual
+          sha256sum -b -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          sha256sum -c SHA256SUMS.txt
+          echo "Verified $VERSION from $COMMIT. Test build only." >> "$GITHUB_STEP_SUMMARY"
+      - name: Save one test download without changing the release feed
+        uses: actions/upload-artifact@v4
+        with:
+          name: MultiEQ-test-${{ needs.resolve.outputs.version }}
+          path: dist/
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
