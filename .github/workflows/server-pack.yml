@@ -8,6 +8,10 @@ name: Server pack
 # Run it from the Actions tab ("Run workflow") to build a branch or tag of the
 # fork. Pushes that touch the packaging or the code the boot test runs build a
 # pack: a stable one from main, a test one from claude/** branches.
+#
+# Launchers install the stable pack that was published last. One that lacks
+# commits of the current stable pack is refused (packaging/not-older.sh), or it
+# would put players back on an older server.
 
 on:
   workflow_dispatch:
@@ -23,6 +27,10 @@ on:
         type: choice
         options: [test, stable]
         default: test
+      allow_older:
+        description: "allow older: publish a stable pack even though it lacks work the current stable one has (a deliberate rollback)"
+        type: boolean
+        default: false
   push:
     branches: ['claude/**', 'main']
     paths:
@@ -49,6 +57,7 @@ env:
   TRIPTYCH_REF: ${{ inputs.triptych_ref || 'main' }}
   # Packs built from main are stable releases; from other branches, test builds.
   CHANNEL: ${{ inputs.channel || (github.ref == 'refs/heads/main' && 'stable' || 'test') }}
+  ALLOW_OLDER: ${{ inputs.allow_older || false }}
 
 jobs:
   resolve:
@@ -74,6 +83,16 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "filever=${version#server-}" >> "$GITHUB_OUTPUT"   # server-<filever>.zip, maps-<filever>.zip, ...
           echo "Building **$TRIPTYCH_REPO** \`$ref\` = \`$commit\` as **$version** ($CHANNEL)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check that it is not older than the stable server
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.r.outputs.commit }}
+        run: packaging/not-older.sh
 
   build-server:
     name: Build the server (MSVC x64)
@@ -355,6 +374,13 @@ jobs:
           merge-multiple: true
       - name: Verify
         run: go run ./cmd/packtool verify -dir dist
+      # Another stable pack may have been published during the build.
+      - name: Check again that it is not older than the stable server
+        if: env.CHANNEL == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: packaging/not-older.sh
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
