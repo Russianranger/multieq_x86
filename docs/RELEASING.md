@@ -12,6 +12,16 @@ branches publish **test** packs. A pack can also be built by hand with
 | Triptych repository | normally `Russianranger/Triptych-Triumvirate` |
 | Branch, tag or commit | what to build, e.g. `main` |
 | Channel | `test` publishes a pre-release that only launchers with **Include test builds** install; `stable` reaches everyone |
+| allow older | publish a stable pack that lacks work the current stable one has: a deliberate rollback |
+
+**Merge into the fork's `main` first.** Launchers install the stable pack that
+was published last, whatever commit it holds, and pushes here build the fork's
+`main`. A stable pack made any other way, for example from a fix branch, has
+to reach `main` too, or the next push here would put players back on the
+server without it. The workflow checks this before it builds and again before
+it publishes (`packaging/not-older.sh`): a stable pack must contain the commit
+of the current stable pack, or the run stops with *Not published*. Merge with
+a merge commit; after a squash the commit itself is missing.
 
 The run takes about an hour and a half:
 

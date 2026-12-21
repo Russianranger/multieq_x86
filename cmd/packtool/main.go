@@ -6,6 +6,7 @@
 //	    -component-version perl=5.24.4.1 -component-version mariadb=12.3.3 ...
 //	packtool verify -dir dist
 //	packtool deps -dir <staged server folder> [-system C:\Windows\System32] [-copy-from <dir>]... [-runtime-dir <dir>]...
+//	packtool not-older -release-repo Russianranger/multieq_x86 -source-repo Russianranger/Triptych-Triumvirate -source-commit <sha>
 //
 // Component files are recognised by name: server-*.zip, maps-*.zip,
 // quests-*.zip, client-*.zip, perl-*.zip, mariadb-*.zip, symbols-*.zip and
@@ -318,7 +319,7 @@ func deps(dir, system string, copyFrom, runtimeDirs []string) (copied, problems 
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps|rules [flags]")
+		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps|rules|not-older [flags]")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
@@ -329,6 +330,7 @@ func main() {
 	srcRepo := fs.String("source-repo", "", "Triptych repository the server was built from")
 	srcRef := fs.String("source-ref", "", "branch or tag that was built")
 	srcCommit := fs.String("source-commit", "", "commit that was built")
+	releaseRepo := fs.String("release-repo", "", "repository the packs are published in (not-older)")
 	system := fs.String("system", "", "Windows system folder to resolve other DLLs against (deps)")
 	var search, runtimes multiFlag
 	fs.Var(&search, "copy-from", "folder to copy missing DLLs from (deps, repeatable)")
@@ -383,8 +385,17 @@ func main() {
 			fail(errors.New("missing DLLs:\n  " + strings.Join(problems, "\n  ")))
 		}
 		fmt.Println("every imported DLL is present")
+	case "not-older":
+		if err := notOlder(*releaseRepo, *srcRepo, *srcCommit); err != nil {
+			var older *olderError
+			if errors.As(err, &older) { // tell it from a check that failed
+				fmt.Fprintln(os.Stderr, "packtool:", err)
+				os.Exit(3)
+			}
+			fail(err)
+		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps|rules [flags]")
+		fmt.Fprintln(os.Stderr, "usage: packtool manifest|verify|deps|rules|not-older [flags]")
 		os.Exit(2)
 	}
 }
