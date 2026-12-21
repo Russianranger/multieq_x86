@@ -1,373 +1,111 @@
 name: Server pack
 
-# Builds a Windows x64 server pack from the Triptych fork and publishes it as a
-# release of this repository (tag server-<date>-<run>-<commit>), which the
-# launcher downloads. Every pack is booted on a Windows runner with the console
-# launcher before it is published.
-#
-# Run it from the Actions tab ("Run workflow") to build a branch or tag of the
-# fork. Pushes that touch the packaging or the code the boot test runs build a
-# pack: a stable one from main, a test one from claude/** branches.
-
+# One release from the tested bundle, without rebuilding its nine components.
+# This workflow is specific to the release branch and does not go into main.
 on:
-  workflow_dispatch:
-    inputs:
-      triptych_repo:
-        description: Triptych repository to build
-        default: Russianranger/Triptych-Triumvirate
-      triptych_ref:
-        description: Branch, tag or commit to build
-        default: main
-      channel:
-        description: "test: published as a pre-release (only launchers set to use test builds see it). stable: everyone gets it."
-        type: choice
-        options: [test, stable]
-        default: test
   push:
-    branches: ['claude/**', 'main']
-    paths:
-      - 'packaging/**'
-      - '.github/workflows/server-pack.yml'
-      # the code the boot test runs
-      - 'cmd/multieqctl/**'
-      - 'internal/launch/**'
-      - 'internal/mariadb/**'
-      - 'internal/eqemu/**'
-      - 'internal/procs/**'
-      - 'internal/addon/**'
-      - 'internal/msvc/**'
+    branches: ['release/server-20261221-38-3993820']
 
 permissions:
   contents: read
 
 concurrency:
-  group: server-pack-${{ github.ref }}
+  group: server-pack-refs/heads/main
   cancel-in-progress: false
 
 env:
-  TRIPTYCH_REPO: ${{ inputs.triptych_repo || 'Russianranger/Triptych-Triumvirate' }}
-  TRIPTYCH_REF: ${{ inputs.triptych_ref || 'main' }}
-  # Packs built from main are stable releases; from other branches, test builds.
-  CHANNEL: ${{ inputs.channel || (github.ref == 'refs/heads/main' && 'stable' || 'test') }}
+  VERSION: server-20261221-38-3993820
+  MAIN_SHA: 668ad06d78a811f95879e4fa30789e4d19c69efa
+  TRIPTYCH_SHA: 39938200b18c9c7db04140347744622b4b2db063
+  TEST_RUN: '50817657267'
+  TEST_SHA: 216d1557f7d659ba8201bfcb845231b215df72c0
+  ARTIFACT: '17448265185'
+  BUNDLE_SHA256: 3bb0a9671d8c8260b5cdaff378b81bf05f356e0b2f444ee5be2fefe1664c7a93
 
 jobs:
-  resolve:
-    name: Resolve the commit to build
-    runs-on: ubuntu-latest
-    outputs:
-      commit: ${{ steps.r.outputs.commit }}
-      version: ${{ steps.r.outputs.version }}
-      filever: ${{ steps.r.outputs.filever }}
-    steps:
-      - id: r
-        run: |
-          set -euo pipefail
-          ref="$TRIPTYCH_REF"
-          if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
-            commit="$ref"
-          else
-            commit=$(git ls-remote "https://github.com/$TRIPTYCH_REPO.git" "refs/heads/$ref" "refs/tags/$ref" "refs/tags/$ref^{}" | tail -n 1 | cut -f1)
-          fi
-          if [ -z "$commit" ]; then echo "::error::$ref was not found in $TRIPTYCH_REPO"; exit 1; fi
-          version="server-$(date -u +%Y%m%d)-${GITHUB_RUN_NUMBER}-${commit:0:7}"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "filever=${version#server-}" >> "$GITHUB_OUTPUT"   # server-<filever>.zip, maps-<filever>.zip, ...
-          echo "Building **$TRIPTYCH_REPO** \`$ref\` = \`$commit\` as **$version** ($CHANNEL)" >> "$GITHUB_STEP_SUMMARY"
-
-  build-server:
-    name: Build the server (MSVC x64)
-    needs: resolve
-    runs-on: windows-2022
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: launcher
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ env.TRIPTYCH_REPO }}
-          ref: ${{ needs.resolve.outputs.commit }}
-          path: triptych
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/Release-NMS-Server/maps/
-            !/Release-NMS-Quests/
-            !/Release-NMS-Plugins/
-      - name: Load pinned versions
-        shell: bash
-        run: grep -E '^[A-Z0-9_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
-      # strawberryperl.com is sometimes unreachable from the runners: the
-      # checked zip is kept in the Actions cache once it has been downloaded.
-      - name: Cache Strawberry Perl ${{ env.PERL_VERSION }}
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/strawberry-cache
-          key: strawberry-perl-${{ env.PERL_VERSION }}-${{ env.PERL_SHA256 }}-${{ runner.os }}
-      - name: Download Strawberry Perl ${{ env.PERL_VERSION }}
-        shell: pwsh
-        run: |
-          $zip = "$env:RUNNER_TEMP\strawberry.zip"
-          $cached = "$env:RUNNER_TEMP\strawberry-cache\strawberry.zip"
-          if (Test-Path $cached) {
-            Copy-Item $cached $zip
-          } else {
-            $urls = @($env:PERL_URL, $env:PERL_URL.Replace('https:', 'http:'))
-            foreach ($u in $urls) {
-              try { Invoke-WebRequest -Uri $u -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5; break } catch { Write-Warning "$u failed: $_" }
-            }
-          }
-          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($sha -ne $env:PERL_SHA256.Trim().ToLower()) { throw "Strawberry Perl checksum mismatch: $sha" }
-          if (-not (Test-Path $cached)) { New-Item -ItemType Directory -Force (Split-Path $cached) | Out-Null; Copy-Item $zip $cached }
-          7z x -y "-o$env:RUNNER_TEMP\sp" $zip | Out-Null
-          if (-not (Test-Path "$env:RUNNER_TEMP\sp\perl\lib\CORE\libperl524.a")) { throw 'libperl524.a missing' }
-          "PERL524=$($env:RUNNER_TEMP -replace '\\','/')/sp/perl" >> $env:GITHUB_ENV
-      - name: Configure
-        shell: pwsh
-        working-directory: triptych/Release-NMS-Server
-        run: |
-          # Keep the runner's own (newer) Strawberry Perl out of the build:
-          # the server must link the same Perl the pack ships.
-          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'Strawberry' }) -join ';'
-          $cmakeArgs = @('-S', '.', '-B', 'Build', '-G', 'Visual Studio 17 2022', '-A', 'x64',
-            '-DEQEMU_BUILD_LOGIN=ON',
-            "-DPERL_EXECUTABLE=$env:PERL524/bin/perl.exe",
-            "-DPERL_INCLUDE_PATH=$env:PERL524/lib/CORE",
-            "-DPERL_LIBRARY=$env:PERL524/lib/CORE/libperl524.a")
-          cmake @cmakeArgs
-          if ($LASTEXITCODE -ne 0) {
-            # zone/CMakeLists.txt adds ${LUA_INCLUDE_DIR} (from FindLua51) to lua_zone's
-            # include path even when only LuaJIT is found, which stops the generate
-            # step on a machine without a separate Lua 5.1. LuaJIT's headers are the
-            # Lua 5.1 API, so point it there and configure again.
-            $m = Select-String -Path Build\CMakeCache.txt -Pattern '^LUAJIT_INCLUDE_DIR:PATH=(.+)$'
-            if (-not $m) { throw 'cmake configure failed' }
-            $lj = $m.Matches[0].Groups[1].Value
-            Write-Host "::warning::Configure failed; retrying with LUA_INCLUDE_DIR=$lj (LuaJIT headers)"
-            cmake @cmakeArgs "-DLUA_INCLUDE_DIR=$lj"
-            if ($LASTEXITCODE -ne 0) { throw 'cmake configure failed' }
-          }
-          $cache = Get-Content Build\CMakeCache.txt | Select-String -Pattern '^PERL_(LIBRARY|INCLUDE_PATH)'
-          $cache | Out-String | Write-Host
-          if (($cache | Out-String) -notmatch 'libperl524') { throw 'the build is not using Perl 5.24' }
-      - name: Build
-        shell: pwsh
-        working-directory: triptych/Release-NMS-Server
-        run: |
-          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'Strawberry' }) -join ';'
-          cmake --build Build --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: launcher/go.mod
-          cache: false
-      - name: Stage server-${{ needs.resolve.outputs.filever }}.zip
-        shell: pwsh
-        run: |
-          Push-Location launcher
-          go build -o ..\packtool.exe ./cmd/packtool
-          if ($LASTEXITCODE -ne 0) { throw 'building packtool failed' }
-          Pop-Location
-          ./launcher/packaging/server/stage.ps1 -Source triptych -Build triptych/Release-NMS-Server/Build `
-            -Out dist -Version "${{ needs.resolve.outputs.filever }}" -PackTool (Resolve-Path packtool.exe).Path `
-            -PerlBin "$env:PERL524/bin"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pack-server
-          path: dist/server-*.zip
-          retention-days: 3
-          compression-level: 0
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pack-symbols
-          path: dist/symbols-*.zip
-          retention-days: 3
-          compression-level: 0
-          if-no-files-found: ignore
-
-  build-client:
-    name: Build the client add-on (dinput8.dll, Win32)
-    needs: resolve
-    runs-on: windows-2022
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: launcher
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ env.TRIPTYCH_REPO }}
-          ref: ${{ needs.resolve.outputs.commit }}
-          path: triptych
-          filter: blob:none
-          sparse-checkout: Release-NMS-Client
-      - name: Load pinned versions
-        shell: bash
-        run: grep -E '^[A-Z0-9_]+=' launcher/packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
-      - name: Stage addon-source-${{ needs.resolve.outputs.filever }}.zip (before the build, so no build output is in it)
-        shell: pwsh
-        run: ./launcher/packaging/client/source.ps1 -Source triptych -Out dist -Version "${{ needs.resolve.outputs.filever }}"
-      - uses: microsoft/setup-msbuild@v2
-      - name: Build
-        working-directory: triptych/Release-NMS-Client
-        run: msbuild eqgame_dll.sln /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=${{ env.CLIENT_SDK }} /m /v:m /nologo
-      - name: Stage client-${{ needs.resolve.outputs.filever }}.zip
-        shell: pwsh
-        run: ./launcher/packaging/client/stage.ps1 -Source triptych -Out dist -Version "${{ needs.resolve.outputs.filever }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pack-client
-          path: |
-            dist/client-*.zip
-            dist/addon-source-*.zip
-          retention-days: 3
-
-  content:
-    name: Package maps and quests
-    needs: resolve
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: launcher
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ env.TRIPTYCH_REPO }}
-          ref: ${{ needs.resolve.outputs.commit }}
-          path: triptych
-          filter: blob:none
-          sparse-checkout: |
-            Release-NMS-Server/maps
-            Release-NMS-Quests
-            Release-NMS-Plugins
-      - run: bash launcher/packaging/content/content.sh triptych dist "${{ needs.resolve.outputs.filever }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pack-content
-          path: dist/*.zip
-          retention-days: 3
-          compression-level: 0
-
-  runtimes:
-    name: Package Perl, MariaDB and the world database
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Load pinned versions
-        run: grep -E '^[A-Z0-9_]+=' packaging/versions.env | tr -d '\r' >> "$GITHUB_ENV"
-      - name: Cache Strawberry Perl ${{ env.PERL_VERSION }}
-        uses: actions/cache@v4
-        with:
-          path: ~/strawberry-cache
-          key: strawberry-perl-${{ env.PERL_VERSION }}-${{ env.PERL_SHA256 }}-${{ runner.os }}
-      - run: PERL_CACHE=~/strawberry-cache bash packaging/runtimes/perl.sh dist
-      - run: bash packaging/runtimes/mariadb.sh dist
-      - run: bash packaging/runtimes/database.sh dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pack-runtimes
-          path: dist/*.zip
-          retention-days: 3
-          compression-level: 0
-
-  smoke:
-    name: Boot the pack on Windows
-    needs: [resolve, build-server, build-client, content, runtimes]
-    runs-on: windows-2022
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: pack-*
-          path: dist
-          merge-multiple: true
-      - name: Write manifest.json
-        shell: bash
-        run: |
-          set -euo pipefail
-          grep -E '^[A-Z0-9_]+=' packaging/versions.env | tr -d '\r' > versions.sh
-          source versions.sh
-          go run ./cmd/packtool manifest -dir dist -version "${{ needs.resolve.outputs.version }}" -channel "$CHANNEL" \
-            -source-repo "$TRIPTYCH_REPO" -source-ref "$TRIPTYCH_REF" -source-commit "${{ needs.resolve.outputs.commit }}" \
-            -component-version "perl=$PERL_VERSION" -component-version "mariadb=$MARIADB_VERSION" \
-            -component-version "database=$DB_TAG"
-          ls -l dist
-      - name: Install and boot with multieqctl
-        shell: pwsh
-        run: |
-          go build -o multieqctl.exe ./cmd/multieqctl
-          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-          ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' `
-            -pack-dir dist -no-client -smoke 120s launch
-          if ($LASTEXITCODE -ne 0) { throw "the pack did not boot (exit code $LASTEXITCODE)" }
-      - name: Back up, change and restore the world with the real MariaDB
-        shell: pwsh
-        run: |
-          ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' -pack-dir dist backup-check
-          if ($LASTEXITCODE -ne 0) { throw "the backup round trip failed (exit code $LASTEXITCODE)" }
-      - name: Build the client add-on from the pack's source with the compiler from Microsoft
-        # What "Build and install" does on a player's PC. It does not hold up
-        # the release: players get GitHub's build of the add-on either way.
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          ./multieqctl.exe -data 'D:\multieq-smoke' -settings 'D:\multieq-smoke-settings.json' -pack-dir dist `
-            -accept-msvc-license -addon-out 'D:\multieq-smoke\dinput8-local.dll' build-addon
-          if ($LASTEXITCODE -ne 0) { throw "the add-on did not build (exit code $LASTEXITCODE)" }
-      - name: Keep the logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: smoke-logs
-          path: |
-            D:\multieq-smoke\logs
-            D:\multieq-smoke\server\logs
-          retention-days: 14
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pack-manifest
-          path: dist/manifest.json
-          retention-days: 3
-
   publish:
-    name: Publish the release
-    needs: [resolve, smoke]
+    name: Verify the Windows build and promote the tested components
+    if: github.repository == 'Russianranger/multieq_x86'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MAIN_SHA }}
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: pack-*
-          path: dist
-          merge-multiple: true
-      - name: Verify
-        run: go run ./cmd/packtool verify -dir dist
-      - name: Create release
+      - name: Check the successful test run and download its exact bundle
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.resolve.outputs.version }}
-          COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
           set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD)" = "$MAIN_SHA"
+          test "$(gh api "$api/commits/main" --jq .sha)" = "$MAIN_SHA"
+          gh api "$api/actions/runs/$TEST_RUN" | jq -e '
+            .conclusion=="success" and .head_sha==env.TEST_SHA and .run_number==38
+            and .head_repository.full_name==env.GITHUB_REPOSITORY'
+          gh api "$api/actions/artifacts/$ARTIFACT" | jq -e '
+            (.expired==false) and (.workflow_run.id|tostring)==env.TEST_RUN
+            and .name==("MultiEQ-test-"+env.VERSION) and .digest==("sha256:"+env.BUNDLE_SHA256)'
+          gh api "$api/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/tested.zip"
+          echo "$BUNDLE_SHA256  $RUNNER_TEMP/tested.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/tested.zip" -d tested
+          (cd tested && sha256sum -c SHA256SUMS.txt)
+      - name: Verify the original and stable manifests with MultiEQ
+        run: |
+          set -euo pipefail
+          go test -count=1 ./cmd/packtool ./internal/pack ./internal/ghrel
+          go run ./cmd/packtool verify -dir tested
+          jq -e '
+            .version==env.VERSION and .channel=="test" and
+            .source.repo=="Russianranger/Triptych-Triumvirate" and .source.commit==env.TRIPTYCH_SHA and
+            ([.components[].id]|sort)==["addon-source","client","database","maps","mariadb","perl","quests","server","symbols"] and
+            all(.components[]; .file|endswith(".zip"))' tested/manifest.json
+          mkdir dist
+          jq -r '.components[].file' tested/manifest.json | while read -r file; do
+            cp "tested/$file" "dist/$file"
+          done
+          # Preserve component versions, content hashes and the original build time.
+          sed 's/"channel": "test"/"channel": "stable"/' tested/manifest.json > dist/manifest.json
+          jq -e --slurpfile orig tested/manifest.json '. == ($orig[0] | .channel = "stable")' dist/manifest.json
+          go run ./cmd/packtool verify -dir dist
+          (cd dist && sha256sum -- *.zip manifest.json) | LC_ALL=C sort > expected.sha256
+          test "$(wc -l < expected.sha256)" = 10
+          cat expected.sha256
+      - name: Stage the stable server pack as a draft on the main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/releases/latest" --jq .tag_name > previous-launcher
+          grep -q '^launcher-v' previous-launcher
+          gh api "$api/releases?per_page=100" > before.json
+          jq -e '[.[]|select(.draft==false and .prerelease==false and (.tag_name|startswith("server-")))]
+                 | max_by(.published_at).tag_name=="server-20261219-36-c53e9c2"' before.json
+          jq -e 'all(.[]; .tag_name!=env.VERSION)' before.json
+          test "$(gh api "$api/commits/main" --jq .sha)" = "$MAIN_SHA"
           source <(grep -E '^[A-Z0-9_]+=' packaging/versions.env)
-          pre=()
-          if [ "$CHANNEL" != "stable" ]; then pre=(--prerelease); fi
           cat > notes.md <<EOF
-          Triptych Triumvirate server for Windows x64, built from [$TRIPTYCH_REPO@${COMMIT:0:7}](https://github.com/$TRIPTYCH_REPO/commit/$COMMIT) (\`$TRIPTYCH_REF\`).
-          The MultiEQ launcher installs this automatically; there is nothing to download by hand.
+          Triptych Triumvirate server for Windows x64, built from [Russianranger/Triptych-Triumvirate@3993820](https://github.com/Russianranger/Triptych-Triumvirate/commit/$TRIPTYCH_SHA).
+
+          **How to update**
+
+          Camp out and close EverQuest, stop the local server, then press **Play** in MultiEQ while online. With automatic updates disabled, use **Advanced → Manage → Updates & builds → Check for updates → Install update**, then press **Play**. Keep your existing world.
+
+          **What changed**
+
+          - Restores the server data needed by Cavorting Bones, Mircyl's Animation, Spirit of Sharik and other pet spells. The repair includes 710 summon and focus definitions and 16 Beastlord appearances.
+          - Fills missing entries on new and existing worlds. Keeps local mappings, character saves and NPC stats. MultiEQ backs up an existing world before updating its database.
+          - The spell numbers in the error identify server records. MultiEQ refreshes the client files when you launch the game with this pack. No manual copying or world reset is needed.
+
+          [Windows checks]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN) covered a fresh install, upgrade from server-20261219-36-c53e9c2, restart, backup and restore with a character, saved pet, inventory and mercenary. Both installs verified the summon lookups and all four client exports in the game folder and Resources. The tests used disposable folders and did not log into EverQuest.
 
           | Component | Version |
           | --- | --- |
@@ -376,21 +114,62 @@ jobs:
           | MariaDB | $MARIADB_VERSION |
           | World database (first install only) | $DB_REPO $DB_TAG |
 
-          Sources: [Triptych server and client add-on]($GITHUB_SERVER_URL/$TRIPTYCH_REPO/tree/$COMMIT) (GPL-3.0 server, MIT add-on),
-          [MariaDB](https://mariadb.org/download/) (GPL-2.0), [Strawberry Perl](https://strawberryperl.com/) (Artistic/GPL).
-          Booted on a Windows runner before publishing.
+          [Triptych server and client add-on](https://github.com/Russianranger/Triptych-Triumvirate/tree/$TRIPTYCH_SHA) (GPL-3.0 server, MIT add-on), [MariaDB](https://mariadb.org/download/) (GPL-2.0), [Strawberry Perl](https://strawberryperl.com/) (Artistic/GPL).
           EOF
-          publish() {
-            gh release create "$VERSION" dist/*.zip dist/manifest.json \
-              --repo "$GITHUB_REPOSITORY" --target "$1" \
-              --title "Server pack $VERSION" --notes-file notes.md --latest=false "${pre[@]}"
+          gh release create "$VERSION" dist/*.zip dist/manifest.json \
+            --repo "$GITHUB_REPOSITORY" --target "$MAIN_SHA" --draft --latest=false \
+            --title "Server pack $VERSION – Pet summoning and Beastlord warders" --notes-file notes.md
+      - name: Compare all uploaded assets and publish without changing the latest launcher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/releases?per_page=100" | jq -e '
+            [.[]|select(.tag_name==env.VERSION and .draft==true and .prerelease==false)]
+            | select(length==1) | .[0]' > draft.json
+          id=$(jq -r .id draft.json)
+          echo "Draft id $id"
+          jq -e '(.target_commitish==env.MAIN_SHA or .target_commitish=="main") and
+            (.assets|length)==10 and all(.assets[]; .state=="uploaded" and .size>0)' draft.json
+          # Compare the uploaded GitHub digests before making anything visible to launchers.
+          jq -r '.assets[] | ((.digest // "") | sub("^sha256:";""))+"  "+.name' draft.json | LC_ALL=C sort > draft.sha256
+          diff -u expected.sha256 draft.sha256
+          test "$(gh api "$api/commits/main" --jq .sha)" = "$MAIN_SHA"
+          gh api --method PATCH "$api/releases/$id" -F draft=false -F prerelease=false -f make_latest=false > published.json
+          jq -e '.tag_name==env.VERSION and .draft==false and .prerelease==false and .published_at!=null' published.json
+          jq -r .html_url published.json
+          gh api "$api/releases/$id" | jq -r '.assets[] | ((.digest // "") | sub("^sha256:";""))+"  "+.name' | LC_ALL=C sort > released.sha256
+          diff -u expected.sha256 released.sha256
+          test "$(gh api "$api/git/ref/tags/$VERSION" --jq .object.sha)" = "$MAIN_SHA"
+          test "$(gh api "$api/releases/latest" --jq .tag_name)" = "$(cat previous-launcher)"
+          echo "Verified 10 release assets. Latest launcher remains $(cat previous-launcher)."
+      - name: Check the stable update feed with the launcher from main
+        run: |
+          set -euo pipefail
+          cat > check_feed.go <<'GO'
+          package main
+          import (
+            "context"
+            "fmt"
+            "os"
+            "time"
+            "github.com/Russianranger/multieq_x86/internal/app"
+            "github.com/Russianranger/multieq_x86/internal/state"
+          )
+          func main() {
+            source := app.GitHub(&state.Settings{ReleaseRepo:os.Getenv("GITHUB_REPOSITORY"), IncludeTestBuilds:false})
+            ctx,cancel := context.WithTimeout(context.Background(), 45*time.Second)
+            defer cancel()
+            m,err := source.Resolve(ctx)
+            if err != nil { panic(err) }
+            fmt.Printf("MultiEQ stable feed selected %s (%s), %s, %d components\n",m.Version,m.Channel,m.Source.Commit,len(m.Components))
+            if m.Version!=os.Getenv("VERSION") || m.Channel!="stable" || m.Source.Commit!=os.Getenv("TRIPTYCH_SHA") || len(m.Components)!=9 { os.Exit(1) }
           }
-          # GitHub will not let this workflow tag a commit that changes a
-          # workflow file once that commit is no longer a branch head; the
-          # pack is then tagged at the branch head (the launcher only reads
-          # the release's files, and the notes name the commit built).
-          if ! publish "$GITHUB_SHA"; then
-            echo "::warning::Could not tag ${GITHUB_SHA::7}; tagging the head of $GITHUB_REF_NAME instead"
-            publish "$GITHUB_REF_NAME"
-          fi
-          echo "Published [$VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION)" >> "$GITHUB_STEP_SUMMARY"
+          GO
+          go build -o "$RUNNER_TEMP/check-feed" check_feed.go
+          for delay in 0 10 20 35 60 90; do
+            sleep "$delay"
+            if "$RUNNER_TEMP/check-feed"; then exit 0; fi
+          done
+          exit 1
