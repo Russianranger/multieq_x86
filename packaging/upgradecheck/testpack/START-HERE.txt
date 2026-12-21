@@ -1,4 +1,4 @@
-Triptych PR 7 | MultiEQ test pack | Windows 10 or 11 x64
+Triptych pet repair | MultiEQ test pack | Windows 10 or 11 x64
 
 This copy runs from its own folder. It uses the server files in this download
 and a new TestWorld folder beside them. Your normal launcher stays on its
@@ -23,6 +23,8 @@ First start
 
 In-game check before sharing
 
+- Try Cavorting Bones, Spirit of Sharik or Mircyl's Animation. Check that
+  the pet appears, then change zones and check again.
 - Note the character name and zone. Pick up an item, move it to a new slot
   and record the amount of money in your inventory and bank.
 - Start a quest, make progress and change zones. If available, hire a

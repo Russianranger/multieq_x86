@@ -5,7 +5,7 @@ name: Server pack
 
 on:
   push:
-    branches: ['claude/review-reliability-evidence']
+    branches: ['test/pet-summoning-2026-12']
     paths:
       - 'packaging/**'
       - '.github/workflows/server-pack.yml'
@@ -27,7 +27,7 @@ concurrency:
 
 env:
   TRIPTYCH_REPO: Russianranger/Triptych-Triumvirate
-  TRIPTYCH_REF: c53e9c22b8b99e58938c25a459fce2e99e4312cb
+  TRIPTYCH_REF: 39938200b18c9c7db04140347744622b4b2db063
   CHANNEL: test
 
 jobs:
@@ -293,6 +293,12 @@ jobs:
           if ($LASTEXITCODE -ne 3) { throw 'missing client was not handled correctly' }
           cmd.exe /d /c D:\MEQ-Test\Check-Server.cmd --ci
           if ($LASTEXITCODE -ne 0) { throw "boot failed (exit code $LASTEXITCODE)" }
+      - name: Verify live pet definitions and both copies of all four client exports
+        shell: pwsh
+        run: |
+          Copy-Item packaging/upgradecheck/testdata/pet_export_test.go internal/launch/
+          go test -count=1 -timeout=14m -v -run '^TestPackPetExport$' ./internal/launch
+          if ($LASTEXITCODE -ne 0) { throw 'pet or client export check failed' }
       - name: Back up, change and restore the world with the real MariaDB
         shell: pwsh
         run: |
@@ -335,7 +341,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 150
     env:
-      OLD_PACK: server-20261219-28-ae16ef0
+      OLD_PACK: server-20261219-36-c53e9c2
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -370,7 +376,7 @@ jobs:
         run: |
           go build -o multieqctl.exe ./cmd/multieqctl
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-      - name: 1. Install and boot the stable pack (ae16ef0)
+      - name: 1. Install and boot the stable pack (c53e9c2)
         shell: pwsh
         run: |
           ./multieqctl.exe -data 'D:\upg' -settings 'D:\upg-settings.json' -pack-dir dist-old -no-client -smoke 120s launch
@@ -396,6 +402,12 @@ jobs:
         env:
           MULTIEQ_UPGRADE_PHASE: update
         run: go test -count=1 -timeout=14m -v -run '^TestSavedCharacter$' ./packaging/upgradecheck
+      - name: Verify live pet definitions and both copies of all four client exports
+        shell: pwsh
+        run: |
+          Copy-Item packaging/upgradecheck/testdata/pet_export_test.go internal/launch/
+          go test -count=1 -timeout=14m -v -run '^TestPackPetExport$' ./internal/launch
+          if ($LASTEXITCODE -ne 0) { throw 'pet or client export check failed' }
       - name: 3. Start again with no pack change (item cache reused)
         shell: pwsh
         run: |
@@ -447,7 +459,7 @@ jobs:
           pattern: pack-*
           path: dist
           merge-multiple: true
-      - name: Check component hashes and the exact merged source
+      - name: Check component hashes and the pinned pet repair
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
           COMMIT: ${{ needs.resolve.outputs.commit }}

@@ -21,6 +21,8 @@ const seed = `START TRANSACTION;
 INSERT INTO account (id,name,ls_id,lsaccount_id) VALUES (44017,'prseven','eqemu',44017);
 INSERT INTO character_data (id,account_id,name,zone_id,race,class,level,last_login,birthday)
     VALUES (44018,44017,'Quilltest',394,1,1,25,UNIX_TIMESTAMP(),UNIX_TIMESTAMP());
+INSERT INTO character_pet_info (char_id,pet,petname,petpower,spell_id,hp,mana,size,taunting)
+    VALUES (44018,0,'Bones',25,338,42,17,3,1);
 INSERT INTO character_currency (id,platinum,gold,silver,copper,platinum_bank)
     VALUES (44018,731,5,3,1,937);
 INSERT INTO inventory (character_id,slot_id,item_id,charges,guid)
@@ -40,6 +42,8 @@ const verify = `SELECT
     (SELECT COUNT(*) FROM account a JOIN character_data c ON a.id=c.account_id
       WHERE a.id=44017 AND a.name='prseven' AND c.id=44018 AND c.name='Quilltest'
         AND c.zone_id=394 AND c.level=25 AND c.class=1 AND c.deleted_at IS NULL),
+    (SELECT COUNT(*) FROM character_pet_info WHERE char_id=44018 AND pet=0 AND petname='Bones'
+      AND petpower=25 AND spell_id=338 AND hp=42 AND mana=17 AND size=3 AND taunting=1),
     (SELECT COUNT(*) FROM character_currency WHERE id=44018 AND platinum=731 AND gold=5
       AND silver=3 AND copper=1 AND platinum_bank=937),
     (SELECT COUNT(*) FROM inventory i JOIN items item ON i.item_id=item.id
@@ -97,15 +101,24 @@ func TestSavedCharacter(t *testing.T) {
 		return out
 	}
 	if phase == "seed" {
+		if counts := query("SELECT (SELECT COUNT(*) FROM pets),(SELECT COUNT(*) FROM pets_beastlord_data)"); counts != "0\t0" {
+			t.Fatalf("expected the affected stable pack with empty pet content, found %q", counts)
+		}
+		t.Log("Reproduced both empty pet tables on the previous stable pack")
 		if query("SELECT (SELECT COUNT(*) FROM account)+(SELECT COUNT(*) FROM character_data)") != "0" {
 			t.Fatal("refusing to seed a populated world")
 		}
 		query(seed)
 	}
 	check := func() {
+		if phase != "seed" {
+			if counts := query("SELECT (SELECT COUNT(*) FROM pets),(SELECT COUNT(*) FROM pets_beastlord_data)"); counts != "710\t16" {
+				t.Fatalf("%s: unexpected pet definition counts %q", phase, counts)
+			}
+		}
 		t.Helper()
-		if counts := query(verify); counts != "1\t1\t2\t1\t3\t2\t1\t1" {
-			t.Fatalf("%s: unexpected character, currency, item, task, activity, ledger, title or mercenary counts %q", phase, counts)
+		if counts := query(verify); counts != "1\t1\t1\t2\t1\t3\t2\t1\t1" {
+			t.Fatalf("%s: unexpected character, saved pet, currency, item, task, activity, ledger, title or mercenary counts %q", phase, counts)
 		}
 	}
 	check()
@@ -123,7 +136,7 @@ func TestSavedCharacter(t *testing.T) {
 			UPDATE character_activities SET donecount=0 WHERE charid=44018 AND taskid=3666 AND activityid=19;
 			UPDATE data_buckets SET value='58715' WHERE character_id=44018 AND @key='charm_of_lore_artifacts';
 			COMMIT`)
-		if changed := query(verify); changed != "1\t0\t1\t1\t2\t1\t1\t0" {
+		if changed := query(verify); changed != "1\t1\t0\t1\t1\t2\t1\t1\t0" {
 			t.Fatalf("test changes did not take effect: %q", changed)
 		}
 		if err := l.RestoreBackup(ctx, backup); err != nil {
@@ -140,5 +153,5 @@ func TestSavedCharacter(t *testing.T) {
 		players.Characters[0].Level != 25 || players.Characters[0].Login != "prseven" {
 		t.Fatalf("%s: the launcher did not find the expected character on its account", phase)
 	}
-	t.Logf("%s passed: launcher found Quilltest, level 25, cash, bank, two items with GUIDs, task 3666, ledger, title 418 and mercenary intact", phase)
+	t.Logf("%s passed: launcher found Quilltest, level 25, pet Bones, cash, bank, two items with GUIDs, task 3666, ledger, title 418 and mercenary intact", phase)
 }
