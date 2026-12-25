@@ -46,7 +46,15 @@ func platformMain(args []string) (bool, error) {
 	case "install":
 		return true, install()
 	case "add-to-steam":
-		return true, addToSteam(args[1:])
+		world := ""
+		if len(args) > 1 {
+			world = args[1]
+		}
+		note, err := addToSteam(world)
+		if err == nil {
+			fmt.Println(note)
+		}
+		return true, err
 	case "-h", "-help", "--help", "help":
 		fmt.Println(linuxUsage)
 		return true, nil
@@ -69,7 +77,7 @@ func setUpWindow(s *web.Server) {
 			return dir, err
 		}
 	}
-	s.AddToSteam = func(world string) error { return addToSteam([]string{world}) }
+	s.AddToSteam = addToSteam
 }
 
 // keep is the keeper: the launcher without a window. The user's systemd asks
@@ -235,37 +243,46 @@ func entries() []desktop.Entry {
 	list := []desktop.Entry{{ID: "multieq", Name: "MultiEQ", Comment: "Worlds, backups and settings of your EverQuest server"}}
 	for _, w := range launch.Worlds {
 		if w.PackTag() != "" {
-			list = append(list, desktop.Entry{ID: "multieq-" + w.ID, Name: "EverQuest: " + w.Name, Comment: "Start the " + w.Name + " world and play", Args: []string{"play", w.ID}})
+			list = append(list, desktop.Entry{ID: "multieq-" + w.ID, Name: entryName(w), Comment: "Start the " + w.Name + " world and play", Args: []string{"play", w.ID}})
 		}
 	}
 	return list
 }
 
-func addToSteam(args []string) error {
+// addToSteam puts a world into the menu and into the Steam library, and says
+// how that went. Without a world it is the one used last.
+func addToSteam(world string) (string, error) {
 	in, err := app.Locate(app.Options{})
 	if err != nil {
-		return err
+		return "", err
 	}
-	world := in.WorldID
-	if len(args) > 0 && args[0] != "" {
-		world = args[0]
+	if world == "" {
+		world = in.WorldID
 	}
 	w, err := launch.FindWorld(world)
 	if err != nil {
-		return err
+		return "", err
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return "", err
 	}
 	files, err := desktop.InstallEntries(exe, entries())
 	if err != nil {
-		return err
+		return "", err
 	}
+	name := entryName(w)
 	for _, f := range files {
-		if filepath.Base(f) == "multieq-"+w.ID+".desktop" {
-			return desktop.AddToSteam(f)
+		if filepath.Base(f) != "multieq-"+w.ID+".desktop" {
+			continue
 		}
+		err := desktop.AddToSteam(f)
+		if errors.Is(err, desktop.ErrAddByHand) {
+			return "One step is left: in Steam, choose Games → Add a Non-Steam Game to My Library, tick \"" + name + "\" and add it.", nil
+		}
+		return "Steam has \"" + name + "\" in its library now, under Non-Steam. If it does not show, restart Steam.", err
 	}
-	return fmt.Errorf("%s has no entry for Steam", w.Name)
+	return "", fmt.Errorf("%s has no entry for Steam", w.Name)
 }
+
+func entryName(w *launch.World) string { return "EverQuest: " + w.Name }

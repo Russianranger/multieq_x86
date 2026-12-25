@@ -80,12 +80,15 @@ func InstallEntries(program string, list []Entry) ([]string, error) {
 	return out, nil
 }
 
+// ErrAddByHand means this system has no program that adds an entry to Steam.
+var ErrAddByHand = errors.New("this system cannot add an entry to Steam")
+
 // AddToSteam adds a menu entry to the Steam library, with the program SteamOS
 // has for it.
 func AddToSteam(entry string) error {
 	add, err := exec.LookPath("steamos-add-to-steam")
 	if err != nil {
-		return errors.New("in Steam, choose Games → Add a Non-Steam Game to My Library and pick the entry whose name starts with EverQuest")
+		return ErrAddByHand
 	}
 	cmd := exec.Command(add, entry)
 	cmd.Env = SystemEnv(os.Environ())

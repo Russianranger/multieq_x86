@@ -4,8 +4,6 @@ package main
 
 import (
 	"bytes"
-	"debug/pe"
-	"encoding/binary"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -51,28 +49,16 @@ func newDeck(t *testing.T) *deck {
 		t.Fatal(err)
 	}
 
-	var exe bytes.Buffer
-	exe.WriteString("MZ")
-	exe.Write(make([]byte, 58))
-	binary.Write(&exe, binary.LittleEndian, uint32(64))
-	exe.WriteString("PE\x00\x00")
-	binary.Write(&exe, binary.LittleEndian, pe.FileHeader{Machine: pe.IMAGE_FILE_MACHINE_I386})
-	exe.Write(make([]byte, 64))
-	for _, n := range []string{"eqgame.exe", "eqmain.dll", "eqgfx_dx8.dll", "eqmac.exe", "eqstr_en.txt", "spells_en.txt", "qeynos.s3d", "d3dx9_43.dll"} {
-		d.write(filepath.Join(d.game, n), exe.String(), 0o644)
-	}
-
-	// Proton is a script that notes how it was started and then "plays" until
-	// it is told to leave (a file named leave appears).
-	proton := filepath.Join(d.home, ".local", "share", "Steam", "steamapps", "common", "Proton 11.0")
-	d.write(filepath.Join(proton, "toolmanifest.vdf"), `"manifest" { "commandline" "/proton %verb%" }`, 0o644)
-	d.write(filepath.Join(proton, "proton"), `#!/bin/sh
-echo "$$ $PPID" > "$HOME/game.pid"
+	launchtest.MakeTAKPClient(t, d.game)
+	d.write(filepath.Join(d.game, "d3dx9_43.dll"), "from Microsoft", 0o644) // or it would be downloaded
+	// This Proton notes how it was started and then "plays" until it is told
+	// to leave (a file named leave appears).
+	launchtest.MakeSteam(t, d.home, `echo "$$ $PPID" > "$HOME/game.pid"
 echo "$@" > "$HOME/game.args"
 env > "$HOME/game.env"
 echo "a line from Proton"
 while [ ! -e "$HOME/leave" ]; do sleep 0.1; done
-`, 0o755)
+`)
 
 	// The world is set up as a player who used the window would have left it.
 	s := state.NewSettings("takp")
@@ -96,10 +82,7 @@ while [ ! -e "$HOME/leave" ]; do sleep 0.1; done
 
 func (d *deck) write(path, body string, mode os.FileMode) {
 	d.t.Helper()
-	os.MkdirAll(filepath.Dir(path), 0o755)
-	if err := os.WriteFile(path, []byte(body), mode); err != nil {
-		d.t.Fatal(err)
-	}
+	launchtest.WriteFile(d.t, path, []byte(body), mode)
 }
 
 func (d *deck) read(name string) string {

@@ -90,14 +90,84 @@ function sentence(t) {
   return /[.!?]$/.test(t) ? t : t + '.';
 }
 
+const capital = t => t ? t[0].toUpperCase() + t.slice(1) : t;
+
+// ---- the world and the computer --------------------------------------------
+// One window serves every world and system. W holds the words that differ;
+// setWords puts them where the page marks them (data-word) and tells the
+// style sheet which parts apply (data-for).
+let W = {id: '', world: 'MultiEQ', client: 'EverQuest', need: 'an EverQuest client', pc: 'this PC'};
+function setWords(st) {
+  const w = st.snapshot.world, i = st.info;
+  const linux = i.system === 'linux';
+  const many = (st.worlds || []).filter(x => x.available).length > 1;
+  const port = String(st.snapshot.server.endpoint || '').split(':').pop();
+  const key = [w.id, i.system, i.deck, many, port].join();
+  if (W.key === key) return;
+  const before = W.id;
+  W = {
+    key, id: w.id, world: w.name, about: w.about + ' · ' + w.name, rof2: w.client === 'rof2', ownLogins: w.ownLogins, linux, many, port,
+    client: w.client === 'rof2' ? w.clientName : w.clientName + ' client', need: w.clientNeed,
+    system: i.deck ? 'SteamOS' : linux ? 'Linux' : 'Windows',
+    pc: i.deck ? 'this Deck' : linux ? 'this computer' : 'this PC',
+    addon: !linux && w.client === 'rof2',
+  };
+  Object.assign(body.dataset, {system: linux ? 'linux' : 'windows', client: w.client, addon: String(W.addon), worlds: many ? 'many' : 'one'});
+  document.title = 'MultiEQ · ' + W.world;
+  for (const n of document.querySelectorAll('[data-word]')) n.textContent = W[n.dataset.word];
+  $('home').setAttribute('aria-label', 'Play ' + W.world);
+  const game = W.rof2 ? 'EverQuest RoF2' : 'TAKP';
+  $('play-folder-input').placeholder = $('client-folder').placeholder = linux ? '/home/deck/Games/' + game : 'C:\\' + game;
+  $('import-path').placeholder = (linux ? '/home/deck/Downloads/' : 'D:\\backups\\') + w.id + '.sql.gz';
+  const sel = clear($('world-profile'));
+  for (const x of st.worlds || []) sel.append(el('option', {value: x.id, disabled: !x.available, text: x.about + ' · ' + x.name + (x.available ? '' : ' · coming later')}));
+  sel.append(el('option', {disabled: true, text: 'Traditional EQEmu · coming later'}));
+  sel.value = w.id;
+  showWorldToggle();
+  if (before && before !== w.id) forgetWorld();
+}
+// The world switch is part of the player view only when there is a choice.
+function showWorldToggle() { show('world-toggle', view === 'advanced' || W.many); }
+
+// Another world was opened: what the pages loaded belongs to the last one.
+function forgetWorld() {
+  candidates = null; candidatesLoaded = false; protonShown = '';
+  rules.view = null; rules.edits.clear();
+  addon.view = null; addon.edits.clear();
+  for (const id of ['rules-list', 'rules-set', 'account-list', 'char-list', 'table-list', 'sql-result', 'backup-list', 'log-file', 'client-candidates', 'play-candidates']) clear($(id));
+  for (const id of ['rules-source', 'sql-status']) set(id, '');
+  set('rules-load', 'Load rules'); set('players-load', 'Load');
+  show('table-pager', false); show('log-text', false);
+  backupsShown = -1;
+  $('play-folder-input').value = '';
+  updateRulesButtons();
+  if (!W.addon && lastTab.customize === 'addon') lastTab.customize = 'gameplay';
+  const area = body.dataset.area, tab = body.dataset.scene;
+  if (view === 'advanced') go(area, tab === 'addon' && !W.addon ? 'gameplay' : tab);
+}
+
+async function switchWorld(id) {
+  if (!S || id === S.snapshot.world.id) return;
+  if (rules.edits.size && !(await confirmDialog('Discard your changes?', 'You have unsaved rule changes in ' + W.world + '.', 'Discard', true))) return;
+  try { await post('/api/world/select', {id}); } catch (e) { fail(e); }
+}
+function chooseWorld() {
+  const list = el('div', {class: 'candidates worlds'});
+  for (const w of S.worlds) {
+    list.append(el('button', {type: 'button', class: 'secondary', disabled: !w.available, 'aria-current': w.selected ? 'true' : null, onclick: () => { $('home-dialog').close(); switchWorld(w.id); }},
+      el('b', {text: w.name}), el('small', {text: w.about + (w.selected ? ' · open now' : w.available ? '' : ' · coming later')})));
+  }
+  popup('Choose a world', [para('Each world has its own server, characters, backups and game folder. One runs at a time.'), list], [['Close', null]]);
+}
+
 // ---- notices and dialogs --------------------------------------------------
 let noticeTimer = 0;
 function notice(text, error = false, warn = false) {
   const n = $('notice');
   clearTimeout(noticeTimer);
-  clear(n).append(el('span', {text}),
-    error ? el('button', {type: 'button', class: 'quiet small', text: 'Get help', onclick: () => { n.hidden = true; getHelp(text); }}) : null,
-    el('button', {type: 'button', class: 'quiet', 'aria-label': 'Dismiss', text: '✕', onclick: () => { n.hidden = true; }}));
+  clear(n).append(el('span', {text}));
+  if (error) n.append(el('button', {type: 'button', class: 'quiet small', text: 'Get help', onclick: () => { n.hidden = true; getHelp(text); }}));
+  n.append(el('button', {type: 'button', class: 'quiet', 'aria-label': 'Dismiss', text: '✕', onclick: () => { n.hidden = true; }}));
   n.classList.toggle('error', error);
   n.classList.toggle('warn', warn && !error);
   n.hidden = false;
@@ -146,7 +216,7 @@ async function browse(path) {
     for (const p of res.places) places.append(el('button', {type: 'button', class: 'secondary', text: p.name, title: p.path, onclick: () => browse(p.path)}));
     const list = clear($('browser-list'));
     for (const e of res.entries) {
-      const li = el('li', {class: (e.dir ? '' : 'file ') + (e.game ? 'game' : ''), tabindex: '0', title: e.path},
+      const li = el('li', {class: (e.dir ? '' : 'file ') + (e.game ? 'game' + (e.fits ? '' : ' other') : ''), 'data-has': e.has, tabindex: '0', title: e.path},
         el('span', {text: e.name}), !e.dir && el('span', {class: 'size', text: bytes(e.size)}));
       const open = () => e.dir ? browse(e.path) : pickFile(e.path, li);
       li.addEventListener('dblclick', open);
@@ -169,8 +239,9 @@ function updateBrowserHint() {
   const res = browser.listing || {};
   let hint;
   if (browser.mode === 'file') hint = browser.chosen ? 'Selected ' + browser.chosen : 'Choose a .sql, .sql.gz or .zip file.';
-  else if (res.game) hint = 'This folder has eqgame.exe.';
-  else hint = 'Open the folder that contains eqgame.exe, then press Use this folder. Folders marked EverQuest have one.';
+  else if (res.game) hint = 'This folder has ' + res.found.has + ', the EverQuest ' + W.world + ' needs.';
+  else if (res.found) hint = sentence(res.found.problem);
+  else hint = 'Open the folder that contains eqgame.exe, then press Use this folder. Folders with an EverQuest say which one it is.';
   set('browser-hint', hint);
   $('browser-choose').textContent = browser.mode === 'file' ? 'Use this file' : (browser.chosen ? 'Use selected folder' : 'Use this folder');
   $('browser-choose').disabled = browser.mode === 'file' ? !browser.chosen : !(browser.chosen || browser.path);
@@ -184,33 +255,44 @@ function finishBrowse() {
 function openBrowser(mode, title, start) {
   browser.mode = mode;
   set('browser-title', title);
+  show('browser-system', mode === 'folder' && !!(S && S.info.picker));
   $('browser').showModal();
   browse(start || '');
   return new Promise(resolve => { browser.resolve = resolve; });
 }
 $('browser').addEventListener('close', () => { if (browser.resolve) { const r = browser.resolve; browser.resolve = null; r(null); } });
 $('browser-choose').addEventListener('click', finishBrowse);
+// The system's own dialog also reaches hidden folders and network places.
+$('browser-system').addEventListener('click', async () => {
+  const b = $('browser-system');
+  b.disabled = true; set('browser-hint', 'Choose the folder in the dialog that opens.');
+  try {
+    const {dir} = await post('/api/client/pick');
+    if (dir && browser.resolve) { browser.chosen = dir; finishBrowse(); }
+  } catch (e) { fail(e); }
+  b.disabled = false; updateBrowserHint();
+});
 $('browser-up').addEventListener('click', () => browse(browser.listing && browser.listing.parent || ''));
 $('browser-go').addEventListener('click', () => browse($('browser-path').value.trim()));
 $('browser-path').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); browse($('browser-path').value.trim()); } });
 
 // ---- navigation -------------------------------------------------------------
 const areas = {play: ['play'], manage: ['setup', 'server', 'updates', 'files'], customize: ['gameplay', 'players', 'database', 'addon'], settings: ['client', 'fixes', 'logs', 'theme']};
-const headlines = {
+const headlines = () => ({
   play: ['Your next adventure.', 'Check your world, finish setup and return to the game.'],
   setup: ['Set up your world', 'Every step Play does, one at a time.'],
-  server: ['Server', 'Start, stop and connect to the Triptych server.'],
+  server: ['Server', 'Start, stop and connect to the ' + W.world + ' server.'],
   updates: ['Updates & builds', 'Keep the server and MultiEQ up to date.'],
   files: ['Backups & files', 'Your world, its database and its backups, in one folder.'],
   gameplay: ['Gameplay rules', 'Tune experience, level caps, bots and more.'],
   players: ['Players', 'Accounts, characters and game masters.'],
   database: ['Database', 'The portable MariaDB that holds the world.'],
   addon: ['Client add-on', 'Build dinput8.dll on this PC with your own switches.'],
-  client: ['Game client', 'Your EverQuest Rain of Fear 2 folder.'],
+  client: ['Game client', 'The EverQuest folder ' + W.world + ' plays with.'],
   fixes: ['Repairs', 'Put things right after a crash or a bad update.'],
   logs: ['Logs', 'What the launcher and the server did.'],
   theme: ['Launcher theme', 'Choose the look of this window.'],
-};
+});
 const lastTab = {manage: 'setup', customize: 'gameplay', settings: 'client'};
 function go(area, tab) {
   if (area !== 'play' && view === 'player') setView('advanced', true);
@@ -224,7 +306,7 @@ function go(area, tab) {
   for (const n of document.querySelectorAll('.secondary-nav')) n.hidden = n.dataset.navArea !== area;
   for (const b of document.querySelectorAll('.secondary-nav button')) b.classList.toggle('active', b.dataset.tab === tab);
   for (const s of document.querySelectorAll('.tab')) s.classList.toggle('active', s.id === tab);
-  const [h, p] = headlines[tab] || headlines.play;
+  const [h, p] = headlines()[tab] || headlines().play;
   set('headline', h); set('summary', p);
   onTab(tab);
 }
@@ -233,14 +315,23 @@ for (const b of document.querySelectorAll('.secondary-nav button')) b.addEventLi
 $('launcher-home').addEventListener('click', () => go('play'));
 $('play-manage').addEventListener('click', () => go('manage', 'setup'));
 
-function drawer(toggle, panel) {
+function drawer(toggle, panel, instead) {
   $(toggle).addEventListener('click', () => {
+    if (instead && instead()) return;
     const open = $(panel).hidden;
     $(panel).hidden = !open;
     $(toggle).setAttribute('aria-expanded', String(open));
   });
 }
-drawer('world-toggle', 'profile-drawer');
+drawer('world-toggle', 'profile-drawer', () => {
+  if (view !== 'player' || !S) return false;
+  chooseWorld();
+  return true;
+});
+$('world-profile').addEventListener('change', async () => {
+  await switchWorld($('world-profile').value);
+  $('world-profile').value = S.snapshot.world.id; // the next state shows the new world
+});
 drawer('controls-toggle', 'manual-drawer');
 for (const b of document.querySelectorAll('[data-open]')) {
   b.addEventListener('click', async () => {
@@ -255,6 +346,7 @@ function applyState(st) {
   S = st;
   busy = st.activity.busy;
   const s = st.snapshot;
+  setWords(st);
   renderActivity(st.activity);
   renderBadges(s);
   renderPlay(st);
@@ -272,7 +364,8 @@ function applyState(st) {
   set('footer-version', 'MultiEQ ' + st.info.version + (st.info.portable ? ' · portable' : ''));
   set('footer-path', st.info.world);
   set('world-path', 'World folder: ' + st.info.world);
-  set('profile-status', 'Triptych keeps its server, portable database, backups and settings in ' + st.info.world + '. Other worlds come later.');
+  set('profile-status', W.world + ' keeps its server, portable database, backups and settings in ' + st.info.world + '.' + (W.many ? ' Stop the server before you change worlds: one runs at a time.' : ' Other worlds come later.'));
+  $('world-profile').disabled = busy || !W.many;
   for (const b of document.querySelectorAll('[data-needs-idle]')) b.disabled = busy;
   for (const [id, on] of [['allow-new-accounts', s.settings.allowNewAccounts], ['auto-update', s.settings.autoUpdate]]) {
     if (document.activeElement !== $(id)) $(id).checked = !!on;
@@ -325,7 +418,7 @@ function renderBadges(s) {
   else if (sv === 'stopping') status = 'Stopping: zones are saving…';
   else if (s.database.state === 'on') status = 'The server is stopped; the database is open for an editor and stops by itself in ' + countdown(s.database.stopsAt) + '.';
   set('runtime-status', status);
-  const ready = s.client.valid && s.client.rof2;
+  const ready = s.client.valid && s.client.fits;
   $('ctl-server-start').disabled = busy || sv !== 'stopped';
   $('ctl-server-restart').disabled = busy || sv !== 'running';
   $('ctl-server-stop').disabled = busy || sv === 'stopped';
@@ -355,43 +448,87 @@ const stopServer = () => serverAction('stop');
 // ---- Play ---------------------------------------------------------------------
 function readiness(s) {
   const c = s.client, p = s.pack, d = s.database, sv = s.server;
-  const gameOK = c.valid && c.rof2;
-  const prepared = c.patched && c.overlay && c.spells;
+  const gameOK = c.valid && c.fits;
+  const prepared = gamePrepared(c);
   return [
-    {name: 'Game folder', detail: c.dir ? c.dir + (gameOK ? ' · Rain of Fear 2' : '') : 'Not chosen yet', state: gameOK ? 'ok' : (c.dir ? 'bad' : 'todo'), word: gameOK ? 'Ready' : (c.dir ? 'Problem' : 'Choose')},
+    {name: 'Game folder', detail: c.dir ? c.dir + (gameOK ? ' · ' + W.client : '') : 'Not chosen yet', state: gameOK ? 'ok' : (c.dir ? 'bad' : 'todo'), word: gameOK ? 'Ready' : (c.dir ? 'Problem' : 'Choose')},
     {name: 'Server files', detail: p.installed ? 'Installed ' + p.installed : 'Downloaded when you press Play', state: p.installed && p.complete ? 'ok' : 'todo', word: p.installed ? (p.complete ? 'Ready' : 'Repair') : 'To do'},
     {name: 'World database', detail: d.imported ? 'In the portable database' + (d.source ? ' (' + d.source + ')' : '') : 'Loaded at the first start', state: d.imported ? 'ok' : 'todo', word: d.imported ? 'Ready' : 'To do'},
-    {name: 'Game files prepared', detail: prepared ? 'Spell book patch, interface and spell files in place' : 'Done when you press Play', state: prepared ? 'ok' : 'todo', word: prepared ? 'Ready' : 'To do'},
+    {name: 'Game files prepared', detail: prepared ? (W.rof2 ? 'Spell book patch, interface and spell files in place' : 'Add-on and spell files in place') : 'Done when you press Play', state: prepared ? 'ok' : 'todo', word: prepared ? 'Ready' : 'To do'},
     {name: 'Server', detail: sv.state === 'running' ? 'Running for ' + since(sv.since) : 'Starts with Play, stops when you leave the game', state: sv.state === 'running' ? 'ok' : 'idle', word: serverWords[sv.state] || sv.state},
     {name: 'Database', detail: d.state !== 'on' ? 'Runs only while the server runs' : d.mode === 'maintenance' ? 'Open for an editor; stops by itself' : d.mode === 'server' ? 'Running with the server' : 'Starting', state: d.state === 'on' ? 'ok' : 'idle', word: d.state === 'on' ? 'On' : 'Off'},
   ];
 }
 
+const gamePrepared = c => (c.patched || !W.rof2) && c.overlay && c.spells;
+
+// ---- the game folder ----
+// EverQuest folders found on this computer, best first; null until they were
+// looked for. The ones the world cannot use are shown too, with what they are.
+let candidates = null;
 let candidatesLoaded = false;
+const fitting = () => (candidates || []).filter(f => f.fits);
+async function findCandidates(again) {
+  if (candidates && !again) return candidates;
+  candidates = candidates || [];
+  try { candidates = (await get('/api/client/candidates')).folders || []; }
+  finally { if (S) renderHome(S); }
+  return candidates;
+}
+function folderButton(f, use) {
+  return el('button', {type: 'button', class: 'secondary', disabled: !f.fits, title: f.problem ? sentence(f.problem) : f.dir, onclick: () => use(f.dir)},
+    f.dir, el('small', {text: f.has + (f.fits ? '' : ' · not for ' + W.world)}));
+}
 async function loadCandidates(target) {
   const box = clear($(target));
   box.append(el('small', {text: 'Looking for EverQuest folders…'}));
   try {
-    const res = await get('/api/client/candidates');
-    clear(box);
-    for (const f of res.folders) {
-      box.append(el('button', {type: 'button', class: 'secondary', onclick: () => useFolder(f.dir)}, f.dir, el('small', {text: f.rof2 ? 'Rain of Fear 2' : 'other version'})));
-    }
-    if (!res.folders.length) box.append(el('small', {text: 'No EverQuest folder was found in the usual places. Browse to the folder that contains eqgame.exe.'}));
+    const list = await findCandidates(true);
+    clear(box).append(...list.map(f => folderButton(f, useFolder)));
+    if (!fitting().length) box.append(el('small', {text: (list.length ? 'None of these has ' + W.need + '.' : 'No EverQuest folder was found in the usual places.') + ' Browse to the folder that contains eqgame.exe.'}));
   } catch (e) { clear(box).append(el('small', {text: e.message})); }
 }
+const browseGame = start => openBrowser('folder', 'Choose the EverQuest folder: ' + W.client, start);
 async function useFolder(dir) {
-  if (!dir) { notice('Type the folder that contains eqgame.exe, or use Browse.', true); return; }
+  if (!dir) { notice('Type the folder that contains eqgame.exe, or use Browse.', true); return false; }
   try {
     await post('/api/client/folder', {dir});
     notice('Using the game folder ' + dir + '.');
-  } catch (e) { fail(e); }
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+
+// ---- Play and the first account ----
+// A world whose accounts the launcher makes asks for the first one before it
+// starts, so nobody has to wait at the screen while the world is set up.
+function play() {
+  if (S && S.snapshot.world.needsLogin) return firstAccount();
+  return task('/api/play');
+}
+function firstAccount() {
+  const name = el('input', {type: 'text', id: 'first-name', maxlength: '19', spellcheck: 'false', autocomplete: 'off'});
+  const password = el('input', {type: 'password', id: 'first-password', maxlength: '19', autocomplete: 'new-password'});
+  const problem = el('p', {class: 'field-error', role: 'alert', hidden: true});
+  popup('Your ' + W.world + ' account', [
+    para('Choose the name and password you will sign in with at the login screen of the game. MultiEQ makes the account; it stays on ' + W.pc + '.'),
+    el('div', {class: 'field'}, el('label', {for: 'first-name', text: 'Account name'}), name),
+    el('div', {class: 'field'}, el('label', {for: 'first-password', text: 'Password'}), password),
+    problem,
+  ], [['Make account and play', async () => {
+    if (posting || busy) return true;
+    posting = true;
+    try { await post('/api/play', {login: {name: name.value, password: password.value}}); return false; }
+    catch (e) { problem.textContent = sentence(e.message); problem.hidden = false; return true; }
+    finally { posting = false; }
+  }, true], ['Cancel', null]]);
+  for (const f of [name, password]) f.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('home-dialog-options').querySelector('button').click(); } });
+  name.focus();
 }
 
 function renderPlay(st) {
   const s = st.snapshot, a = st.activity, c = s.client, sv = s.server.state;
-  const gameOK = c.valid && c.rof2;
-  let title, text, primary = 'Play Triptych', action = 'play', secondary = null, folder = false;
+  const gameOK = c.valid && c.fits;
+  let title, text, primary = 'Play ' + W.world, action = 'play', secondary = null, folder = false;
   if (s.worldProblem && sv !== 'running') {
     title = 'Your world needs attention';
     text = s.worldProblem === 'damaged'
@@ -404,23 +541,23 @@ function renderPlay(st) {
     primary = 'Restart server'; action = 'restart'; secondary = 'stop';
   } else if (!c.dir || !c.valid) {
     title = 'Choose your EverQuest folder';
-    text = c.dir ? sentence(c.problem) : 'MultiEQ needs the folder with eqgame.exe from EverQuest Rain of Fear 2. Pick one it found, or browse to it.';
+    text = c.dir ? sentence(c.problem) : W.world + ' needs ' + W.need + ': the folder with eqgame.exe. Pick one MultiEQ found, or browse to it.';
     folder = true; primary = null;
-  } else if (!c.rof2) {
+  } else if (!c.fits) {
     title = 'This game folder will not work';
-    text = sentence(c.problem) + ' Choose the Rain of Fear 2 folder instead.';
+    text = sentence(c.problem) + ' Choose another folder.';
     folder = true; primary = null;
   } else if (c.running > 0) {
-    title = 'Triptych is running';
+    title = W.world + ' is running';
     text = 'EverQuest is open. The server has been up for ' + since(s.server.since) + '.';
     primary = 'Return to game'; action = 'focus'; secondary = 'stop';
   } else if (sv === 'running') {
     title = 'The server is running';
     const remote = s.server.endpoint && !/^(127\.|localhost|\[?::1)/.test(s.server.endpoint);
     text = 'Open EverQuest to play.' + (remote ? ' Players on other PCs connect to ' + s.server.endpoint + '.' : '');
-    primary = 'Play Triptych'; action = 'client'; secondary = 'stop';
+    primary = 'Play ' + W.world; action = s.world.needsLogin ? 'play' : 'client'; secondary = 'stop';
   } else if (!s.pack.installed) {
-    title = 'Set up Triptych';
+    title = 'Set up ' + W.world;
     text = 'The first start downloads the server, sets up its portable database with the world, and prepares your game folder. It takes a few minutes; later starts take seconds.';
     primary = 'Set up and play';
   } else {
@@ -466,7 +603,7 @@ $('play-primary').addEventListener('click', async () => {
   } else if (action === 'client') task('/api/client/start');
   else if (action === 'restart') serverAction('restart');
   else if (action === 'backups') go('manage', 'files');
-  else task('/api/play');
+  else play();
 });
 $('play-secondary').addEventListener('click', () => {
   if ($('play-secondary').dataset.action === 'newworld') startNewWorld();
@@ -476,7 +613,7 @@ function startNewWorld() {
   task('/api/world/new', {}, ['Start a new world?', 'MultiEQ forgets the missing or damaged world and loads a fresh starter world at the next start: characters from the old world are not in it. A damaged database folder is kept aside, and your backups stay in Manage → Backups. Restore a backup instead if you have one.', 'Start a new world', true]);
 }
 $('play-folder-browse').addEventListener('click', async () => {
-  const dir = await openBrowser('folder', 'Choose the EverQuest folder', S && S.snapshot.client.dir);
+  const dir = await browseGame(S && S.snapshot.client.dir);
   if (dir) { $('play-folder-input').value = dir; useFolder(dir); }
 });
 $('play-folder-use').addEventListener('click', () => useFolder($('play-folder-input').value.trim()));
@@ -484,14 +621,15 @@ $('play-folder-use').addEventListener('click', () => useFolder($('play-folder-in
 // ---- Manage → Setup ------------------------------------------------------------
 function renderSetup(s) {
   const c = s.client, p = s.pack, d = s.database;
+  const gameOK = c.valid && c.fits;
   const steps = [
-    {title: 'Choose your game folder', text: c.valid && c.rof2 ? c.dir : 'The folder with eqgame.exe from Rain of Fear 2.', ok: c.valid && c.rof2, label: c.dir ? 'Change' : 'Choose', run: async () => {
-      const dir = await openBrowser('folder', 'Choose the EverQuest folder', c.dir); if (dir) useFolder(dir);
+    {title: 'Choose your game folder', text: gameOK ? c.dir : 'The folder with eqgame.exe of ' + W.need + '.', ok: gameOK, label: c.dir ? 'Change' : 'Choose', run: async () => {
+      const dir = await browseGame(c.dir); if (dir) useFolder(dir);
     }},
-    {title: 'Install the server files', text: p.installed ? 'Installed ' + p.installed + (p.complete ? '' : ' (incomplete: install again)') : 'Downloads the Triptych server, Perl and the portable MariaDB from GitHub.', ok: p.installed && p.complete, label: p.installed ? 'Install again' : 'Install', run: () => task('/api/pack/install')},
+    {title: 'Install the server files', text: p.installed ? 'Installed ' + p.installed + (p.complete ? '' : ' (incomplete: install again)') : 'Downloads the ' + W.world + ' server' + (W.rof2 ? ', Perl' : '') + ' and the portable MariaDB from GitHub.', ok: p.installed && p.complete, label: p.installed ? 'Install again' : 'Install', run: () => task('/api/pack/install')},
     {title: 'Set up the database', text: d.imported ? 'The world database is loaded into the portable MariaDB.' : 'Happens at the first server start: the database is created and the world is loaded.', ok: d.imported, label: 'Start server', run: () => task('/api/server/start'), disabled: s.server.state !== 'stopped'},
-    {title: 'Prepare the game folder', text: c.patched && c.overlay && c.spells ? 'Spell book patch, Triptych interface and spell files are in place.' : 'Adds the spell book patch and interface files now; the spell files come from the database when the server runs.', ok: c.patched && c.overlay && c.spells, label: 'Prepare', run: () => task('/api/client/prepare'), disabled: !(c.valid && c.rof2)},
-    {title: 'Play', text: 'Starts the server and opens EverQuest.', ok: s.server.state === 'running' && c.running > 0, label: 'Play', run: () => task('/api/play'), disabled: !(c.valid && c.rof2)},
+    {title: 'Prepare the game folder', text: gamePrepared(c) ? (W.rof2 ? 'Spell book patch, Triptych interface and spell files are in place.' : 'Add-on and spell files are in place.') : 'Adds ' + (W.rof2 ? 'the spell book patch and interface files' : 'the add-on files') + ' now; the spell files come from the database when the server runs.', ok: gamePrepared(c), label: 'Prepare', run: () => task('/api/client/prepare'), disabled: !gameOK},
+    {title: 'Play', text: 'Starts the server and opens EverQuest.', ok: s.server.state === 'running' && c.running > 0, label: 'Play', run: play, disabled: !gameOK},
   ];
   const ol = clear($('setup-steps'));
   for (const st of steps) {
@@ -540,11 +678,11 @@ function renderServer(s) {
   show('rules-pending', sv.pendingRestart);
   const sel = $('address-select');
   const addrs = s.settings.addresses || ['127.0.0.1'];
-  const key = addrs.join(',') + '|' + s.settings.worldAddress;
+  const key = addrs.join(',') + '|' + s.settings.worldAddress + '|' + W.id;
   if (sel.dataset.key !== key && document.activeElement !== sel) {
     sel.dataset.key = key;
     clear(sel);
-    for (const a of addrs) sel.append(el('option', {value: a, text: a === '127.0.0.1' ? '127.0.0.1 (this PC only)' : a}));
+    for (const a of addrs) sel.append(el('option', {value: a, text: a === '127.0.0.1' ? '127.0.0.1 (' + W.pc + ' only)' : a}));
     sel.append(el('option', {value: 'other', text: 'Other…'}));
     sel.value = addrs.includes(s.settings.worldAddress) ? s.settings.worldAddress : 'other';
     $('address-custom').value = addrs.includes(s.settings.worldAddress) ? '' : s.settings.worldAddress;
@@ -574,22 +712,23 @@ function facts(id, rows) {
   const dl = clear($(id));
   for (const [k, v] of rows) if (v) dl.append(el('dt', {text: k}), el('dd', {}, v));
 }
-function commitLink(sha) {
+function commitLink(repo, sha) {
   if (!sha) return '';
-  return el('a', {href: 'https://github.com/Russianranger/Triptych-Triumvirate/commit/' + sha, target: '_blank', rel: 'noopener', text: sha.slice(0, 10)});
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo || '')) return sha.slice(0, 10);
+  return el('a', {href: 'https://github.com/' + repo + '/commit/' + sha, target: '_blank', rel: 'noopener', text: sha.slice(0, 10)});
 }
 function renderUpdates(s) {
   const p = s.pack, u = p.update;
   const tag = $('pack-tag');
   tag.textContent = p.installed ? (p.complete ? 'Installed' : 'Incomplete') : 'Not installed';
   tag.className = 'tag' + (p.installed && p.complete ? ' done' : ' warn');
-  facts('pack-facts', [['Version', p.installed || 'None yet'], ['Built', real(p.createdAt) ? when(p.createdAt) : ''], ['Source', commitLink(p.commit)], ['Channel', p.channel], ['From', s.settings.releaseRepo]]);
+  facts('pack-facts', [['Version', p.installed || 'None yet'], ['Built', real(p.createdAt) ? when(p.createdAt) : ''], ['Source', commitLink(p.repo, p.commit)], ['Channel', p.channel], ['From', s.settings.releaseRepo]]);
   const ut = $('update-tag');
   if (!real(u.checkedAt)) { ut.textContent = 'Not checked'; ut.className = 'tag'; }
   else if (u.error) { ut.textContent = 'Check failed'; ut.className = 'tag bad'; }
   else if (u.newer) { ut.textContent = 'Update available'; ut.className = 'tag warn'; }
   else { ut.textContent = 'Up to date'; ut.className = 'tag done'; }
-  facts('update-facts', [['Newest', u.available], ['Built', real(u.createdAt) ? when(u.createdAt) : ''], ['Source', commitLink(u.commit)], ['Checked', real(u.checkedAt) ? when(u.checkedAt) : ''], ['Problem', u.error]]);
+  facts('update-facts', [['Newest', u.available], ['Built', real(u.createdAt) ? when(u.createdAt) : ''], ['Source', commitLink(u.repo, u.commit)], ['Checked', real(u.checkedAt) ? when(u.checkedAt) : ''], ['Problem', u.error]]);
   show('update-install', u.newer && !!u.available);
   $('update-install').disabled = busy;
   $('pack-install').disabled = busy;
@@ -609,7 +748,7 @@ $('update-install').addEventListener('click', () => {
 $('pack-install').addEventListener('click', () => task('/api/pack/install', {}, ['Repair the server files?', 'Server files that are missing are downloaded again, and a newer server is installed if one is published. Files that are there are not checked inside; use Reinstall all for that. Your world database is not touched.', 'Repair']));
 $('pack-reinstall').addEventListener('click', () => {
   const size = S && S.snapshot.pack.size ? ' (about ' + bytes(S.snapshot.pack.size) + ')' : '';
-  task('/api/pack/install', {full: true}, ['Reinstall every server file?', 'Every server program, quest, map, Perl and MariaDB file is downloaded again' + size + ' and replaced. Your world database, backups and settings are kept. The server must be stopped.', 'Reinstall all']);
+  task('/api/pack/install', {full: true}, ['Reinstall every server file?', 'Every server program, quest, map' + (W.rof2 ? ', Perl' : '') + ' and MariaDB file is downloaded again' + size + ' and replaced. Your world database, backups and settings are kept. The server must be stopped.', 'Reinstall all']);
 });
 $('auto-update').addEventListener('change', () => saveSettings({autoUpdate: $('auto-update').checked}, $('auto-update').checked ? 'Play installs server updates.' : 'Play uses the installed server; install updates here.'));
 $('allow-new-accounts').addEventListener('change', () => saveSettings({allowNewAccounts: $('allow-new-accounts').checked}, $('allow-new-accounts').checked ? 'New account names can sign in from the next server start.' : 'Only existing accounts can sign in from the next server start.'));
@@ -822,7 +961,7 @@ async function loadPlayers() {
       });
       ab.append(el('tr', {}, el('td', {text: a.name}), el('td', {class: 'num', text: a.characters}), el('td', {text: a.created}), el('td', {}, sel)));
     }
-    if (!res.accounts.length) ab.append(el('tr', {}, el('td', {colspan: '4', text: 'No accounts yet: log in once to create one.'})));
+    if (!res.accounts.length) ab.append(el('tr', {}, el('td', {colspan: '4', text: W.ownLogins ? 'Nobody has signed in yet.' : 'No accounts yet: log in once to create one.'})));
     const cb = clear($('char-list'));
     for (const c of res.characters) {
       cb.append(el('tr', {}, el('td', {text: c.name}), el('td', {class: 'num', text: c.level}), el('td', {text: classes[c.class] || c.class}),
@@ -834,6 +973,22 @@ async function loadPlayers() {
   $('players-load').textContent = 'Reload';
 }
 $('players-load').addEventListener('click', loadPlayers);
+// Accounts of a world whose login server does not make them by itself.
+async function saveLogin(reset) {
+  const name = $('login-name').value.trim(), password = $('login-password').value;
+  for (const b of $('login-form').querySelectorAll('button')) b.disabled = true;
+  try {
+    await post('/api/players/login', {name, password, reset});
+    $('login-password').value = '';
+    notice(reset ? name + ' has a new password.' : 'Made the account ' + name + '. Sign in with it at the login screen.');
+  } catch (e) { fail(e); }
+  for (const b of $('login-form').querySelectorAll('button')) b.disabled = false;
+}
+$('login-form').addEventListener('submit', e => { e.preventDefault(); saveLogin(false); });
+$('login-reset').addEventListener('click', async () => {
+  const name = $('login-name').value.trim();
+  if (await confirmDialog('Set a new password?', 'The account ' + (name || '(type its name first)') + ' gets the password you typed. Its characters stay.', 'Set password')) saveLogin(true);
+});
 
 // ---- Customize → Database ----------------------------------------------------------------
 function renderDatabase(s) {
@@ -845,7 +1000,7 @@ function renderDatabase(s) {
   if (d.state === 'on' && d.mode === 'server') p = 'Running with the server. It stops when the server stops.';
   if (d.state === 'on' && d.mode === 'maintenance') p = 'Open for the editors while the server is off. It stops by itself in ' + countdown(d.stopsAt) + ' unless it is used again.';
   set('db-text', p);
-  facts('db-facts', [['Address', '127.0.0.1:' + d.port + ' (this PC only)'], ['World database', d.imported ? 'Loaded' + (d.source ? ' · ' + d.source : '') : 'Not loaded yet'], ['Backups', String(d.backups)], ['Last backup', real(d.lastBackup) ? when(d.lastBackup) : 'None yet']]);
+  facts('db-facts', [['Address', '127.0.0.1:' + d.port + ' (' + W.pc + ' only)'], ['World database', d.imported ? 'Loaded' + (d.source ? ' · ' + d.source : '') : 'Not loaded yet'], ['Backups', String(d.backups)], ['Last backup', real(d.lastBackup) ? when(d.lastBackup) : 'None yet']]);
   show('db-close', d.state === 'on' && d.mode === 'maintenance');
   $('db-close').disabled = busy;
   $('sql-run').disabled = !d.imported;
@@ -917,7 +1072,7 @@ function renderApp(st) {
   const can = !!(a.newer && a.supported);
   show('app-install', can);
   $('app-install').disabled = busy;
-  if (!a.supported) set('app-note', 'This copy of MultiEQ cannot replace itself (it is not the Windows program). Download the newest MultiEQ.exe from the release page instead.');
+  if (!a.supported) set('app-note', 'This copy of MultiEQ cannot replace itself. ' + (W.linux ? 'Download the newest MultiEQ for Linux from the release page and put it in place of this one.' : 'Download the newest MultiEQ.exe from the release page instead.'));
   show('app-update', can);
   if (can) {
     set('app-update-text', 'MultiEQ ' + a.available + ' is available (you have ' + a.current + ').');
@@ -1101,33 +1256,67 @@ $('addon-pack-source').addEventListener('click', () => useAddonFolder(''));
 function renderClient(s) {
   const c = s.client;
   const tag = $('client-tag');
-  tag.textContent = !c.dir ? 'Not chosen' : c.valid && c.rof2 ? (c.running ? 'Running' : 'Ready') : 'Problem';
-  tag.className = 'tag' + (c.valid && c.rof2 ? ' done' : c.dir ? ' bad' : ' warn');
+  const gameOK = c.valid && c.fits;
+  tag.textContent = !c.dir ? 'Not chosen' : gameOK ? (c.running ? 'Running' : 'Ready') : 'Problem';
+  tag.className = 'tag' + (gameOK ? ' done' : c.dir ? ' bad' : ' warn');
   const f = $('client-folder');
   if (document.activeElement !== f && f.dataset.shown !== c.dir) { f.value = c.dir || ''; f.dataset.shown = c.dir || ''; }
   const list = clear($('client-checks'));
   const item = (ok, text) => list.append(el('li', {dataset: {state: ok ? 'ok' : (c.valid ? 'todo' : 'bad')}, text}));
   if (c.dir) {
-    if (!c.valid || !c.rof2) list.append(el('li', {dataset: {state: 'bad'}, text: sentence(c.problem)}));
+    if (!gameOK) list.append(el('li', {dataset: {state: 'bad'}, text: sentence(c.problem)}));
     else {
-      item(c.rof2, 'Rain of Fear 2 eqgame.exe');
-      item(c.patched, c.patched ? 'Spell book patch applied' : 'Spell book patch is added when you press Play');
-      item(c.overlay, c.overlay ? 'Triptych interface files in place' : 'Interface files are added when you press Play');
+      item(true, W.rof2 ? 'Rain of Fear 2 eqgame.exe' : 'The TAKP client, complete');
+      if (W.rof2) item(c.patched, c.patched ? 'Spell book patch applied' : 'Spell book patch is added when you press Play');
+      const files = W.rof2 ? 'Triptych interface files' : 'Add-on files of the server';
+      item(c.overlay, c.overlay ? files + ' in place' : files + ' are added when you press Play');
       item(c.spells, c.spells ? 'Spell files from the server in place' : 'Spell files come from the server when it runs');
       item(!!c.eqhost, c.eqhost ? 'eqhost.txt points to ' + c.eqhost : 'eqhost.txt is written when you press Play');
     }
   }
-  $('client-prepare').disabled = busy || !(c.valid && c.rof2) || c.running > 0;
+  $('client-prepare').disabled = busy || !gameOK || c.running > 0;
   $('client-restore').disabled = busy || !c.dir || c.running > 0 || s.server.state !== 'stopped';
   const sw = $('stop-with-game');
   if (document.activeElement !== sw) sw.checked = s.settings.stopWithGame;
   const sx = $('silence-xml');
   if (document.activeElement !== sx) sx.checked = s.settings.silenceXmlWarning;
+  renderSteam(s);
   set('carddata-state', c.cardData ? 'The card data is on the server.' : 'Copies the Legends of Norrath card files from the game folder, if it has them.');
 }
+// Steam and Proton (Linux).
+let protonShown = ''; // the versions in the list
+async function loadProton() {
+  if (!W.linux) return;
+  try {
+    const {versions} = await get('/api/proton');
+    protonShown = versions.map(v => v.id).join();
+    const sel = clear($('proton'));
+    sel.append(el('option', {value: '', text: versions.length ? 'Choose for me: ' + versions[0].name : 'No Proton is installed in Steam yet'}));
+    for (const v of versions) sel.append(el('option', {value: v.id, text: v.name}));
+    if (S) renderSteam(S.snapshot);
+  } catch (e) { fail(e); }
+}
+function renderSteam(s) {
+  const sel = $('proton');
+  if (document.activeElement !== sel) sel.value = protonShown.split(',').includes(s.settings.proton) ? s.settings.proton : '';
+  sel.disabled = !protonShown;
+}
+$('proton').addEventListener('change', () => saveSettings({proton: $('proton').value}, 'Saved. The game uses it the next time it opens.'));
+async function addToSteam() {
+  try {
+    const r = await post('/api/steam/add');
+    await savePrefs({steam: true});
+    notice(r.note);
+    if (S) renderHome(S);
+  } catch (e) { fail(e); }
+}
+$('steam-add').addEventListener('click', addToSteam);
+$('home-steam-add').addEventListener('click', addToSteam);
 $('client-browse').addEventListener('click', async () => {
-  const dir = await openBrowser('folder', 'Choose the EverQuest folder', $('client-folder').value.trim());
-  if (dir) { $('client-folder').value = dir; useFolder(dir); }
+  const dir = await browseGame($('client-folder').value.trim());
+  if (!dir) return;
+  $('client-folder').value = dir;
+  if (!(await useFolder(dir))) $('client-folder').value = S.snapshot.client.dir; // the last one stays
 });
 $('client-use').addEventListener('click', () => useFolder($('client-folder').value.trim()));
 $('client-find').addEventListener('click', () => loadCandidates('client-candidates'));
@@ -1230,6 +1419,7 @@ function setView(v, persist) {
   body.dataset.view = view;
   $('view-toggle').setAttribute('aria-pressed', String(view === 'advanced'));
   set('view-toggle-text', view === 'advanced' ? 'Player view' : 'Advanced');
+  showWorldToggle();
   if (view === 'player') { body.dataset.area = 'play'; body.dataset.scene = 'play'; }
   else go(body.dataset.area || 'play');
   if (S) renderHome(S);
@@ -1279,6 +1469,7 @@ function charactersOf(s, login) {
 // The sign-in words: "Sign in as oaktrail to find Rowan."
 function signIn(s) {
   const p = s.players;
+  if (s.world.needsLogin) return {first: true, make: true};
   if (p && p.logins === 0 && !(p.characters || []).length) return {first: true};
   const login = knownLogin(s);
   if (!login) return {unknown: !p};
@@ -1286,6 +1477,7 @@ function signIn(s) {
   return {login, character: c ? c.name : ''};
 }
 function signInDesc(si) {
+  if (si.make) return [document.createTextNode('Play asks for the account name and password you want, then opens your world.')];
   if (si.first) return [document.createTextNode('Choose a local account name and password in EverQuest.')];
   if (si.login) return si.character
     ? [document.createTextNode('Sign in as '), bold(si.login), document.createTextNode(' to find '), bold(si.character), document.createTextNode('.')]
@@ -1302,14 +1494,6 @@ function startFailure(st) {
   return r && !r.ok && startTitles.has(r.title) && r.message !== 'Cancelled.' && r.seq > dismissedFailure ? r : null;
 }
 
-let candidates = null; // game folders found on this PC (setup)
-async function findCandidates() {
-  if (candidates) return candidates;
-  candidates = [];
-  try { candidates = (await get('/api/client/candidates')).folders || []; } catch {}
-  if (S) renderHome(S);
-  return candidates;
-}
 function stageOf(a) {
   const t = (a.status || '').toLowerCase();
   if (/opening everquest|game folder|spell/.test(t)) return 4;
@@ -1327,7 +1511,7 @@ function renderHome(st) {
   const ls = s.server.lastStop;
   const si = signIn(s);
   const failure = startFailure(st);
-  let status = 'Ready to play', tone = '', desc = [], hint = '', cta = 'Play Triptych', op = 'play', sec = '', op2 = '', icon = true, steps = 0;
+  let status = 'Ready to play', tone = '', desc = [], hint = '', cta = 'Play ' + W.world, op = 'play', sec = '', op2 = '', icon = true, steps = 0;
   const text = t => [document.createTextNode(t)];
   if (a.busy) {
     const starting = /start|play|restart/i.test(a.title || '') || !a.title;
@@ -1350,36 +1534,37 @@ function renderHome(st) {
     desc = text(sentence(s.server.problem));
     hint = c.running ? 'EverQuest is still open; restarting disconnects it.' : 'Restarting usually fixes this.';
     cta = 'Restart the world'; op = 'restart'; icon = false; sec = 'Get help'; op2 = 'help';
-  } else if (!c.dir || !c.valid || !c.rof2) {
-    const found = (candidates || []).filter(f => f.rof2);
-    if (!candidates) findCandidates();
-    if (c.dir && (!c.valid || !c.rof2)) {
+  } else if (!c.dir || !c.valid || !c.fits) {
+    const looked = !!candidates, found = fitting();
+    if (!looked) findCandidates().catch(() => {});
+    if (c.dir) {
       status = 'This game folder won’t work'; tone = 'attention';
       desc = text(sentence(c.problem));
-      hint = 'Choose the Rain of Fear 2 folder, the one with eqgame.exe.';
+      hint = 'Choose the folder with eqgame.exe of ' + W.need + '.';
       cta = 'Choose folder'; op = 'folder'; icon = false;
     } else if (found.length) {
-      status = found.length === 1 ? 'Rain of Fear 2 found' : 'Rain of Fear 2 found in ' + found.length + ' folders'; tone = 'neutral';
+      status = capital(W.client) + (found.length === 1 ? ' found' : ' found in ' + found.length + ' folders'); tone = 'neutral';
       desc = text('Use the EverQuest folder below. MultiEQ backs up the files it changes.');
       hint = found[0].dir + setupSize(s, u);
-      cta = s.pack.installed ? 'Play Triptych' : 'Set up and play'; op = 'usefolder';
+      cta = s.pack.installed ? 'Play ' + W.world : 'Set up and play'; op = 'usefolder';
       sec = 'Change folder'; op2 = 'folder';
     } else {
-      status = candidates ? 'Choose your game folder' : 'Looking for EverQuest…'; tone = 'neutral';
-      desc = text('MultiEQ needs your EverQuest Rain of Fear 2 folder, the one with eqgame.exe.');
-      hint = candidates ? 'It was not found in the usual places.' : '';
+      status = looked ? 'Choose your game folder' : 'Looking for EverQuest…'; tone = 'neutral';
+      desc = text(W.world + ' needs your EverQuest folder with ' + W.need + '.');
+      hint = !looked ? '' : candidates.length ? 'Found ' + candidates[0].has + ' in ' + candidates[0].dir + ', which ' + W.world + ' cannot use.' : 'It was not found in the usual places.';
       cta = 'Choose folder'; op = 'folder'; icon = false;
     }
   } else if (c.running > 0) {
     status = 'EverQuest is open';
-    if (si.first) { desc = text('Choose a local account name and password in EverQuest.'); hint = 'Use the same name and password every time you play.'; }
+    if (si.make) { desc = text('Choose an account name and password at the login screen and sign in twice: the first try creates the account.'); hint = 'Use the same name and password every time you play.'; }
+    else if (si.first) { desc = text('Choose a local account name and password in EverQuest.'); hint = 'Use the same name and password every time you play.'; }
     else { desc = text('Return to your game whenever you’re ready.'); hint = 'Camp out in EverQuest before you close the game.'; }
     cta = 'Return to game'; op = 'focus'; sec = 'How do I exit?'; op2 = 'exit';
   } else if (sv === 'running') {
     status = 'Your world is running';
     desc = text('EverQuest is closed. Play opens it again.');
     hint = s.server.problem ? sentence(s.server.problem) : 'Your world keeps running until you stop it.';
-    cta = 'Play Triptych'; op = 'client'; sec = 'Stop the world'; op2 = 'stop';
+    op = si.make ? 'play' : 'client'; sec = 'Stop the world'; op2 = 'stop';
   } else if (failure) {
     status = 'The world didn’t finish starting'; tone = 'attention';
     desc = text(sentence(failure.message));
@@ -1387,7 +1572,7 @@ function renderHome(st) {
     cta = 'Try again'; sec = 'Get help'; op2 = 'help';
   } else if (!s.pack.installed || !s.pack.complete) {
     status = s.pack.installed ? 'Setup isn’t finished' : 'Ready to set up'; tone = 'neutral';
-    desc = text(s.pack.installed ? 'Some server files are missing. Play downloads them and carries on.' : 'Play downloads the server, sets up its database and prepares your game folder.');
+    desc = text(s.pack.installed ? 'Some server files are missing. Play downloads them and carries on.' : 'Play ' + (si.make ? 'asks for your account name, then ' : '') + 'downloads the server, sets up its database and prepares your game folder.');
     hint = c.dir + setupSize(s, u);
     cta = s.pack.installed ? 'Resume setup' : 'Set up and play'; sec = 'Change folder'; op2 = 'folder';
   } else {
@@ -1443,6 +1628,7 @@ function renderHome(st) {
   show('home-app', !!(app.newer && app.supported));
   if (app.newer) set('home-app-text', 'MultiEQ ' + app.available + ' is available.');
   $('home-app-install').disabled = busy;
+  show('home-steam', !!(W.linux && s.pack.installed && s.pack.complete && !busy && !(st.prefs || {}).steam));
   renderHomeDetails(st);
   if (a.busy) homeTimer = setTimeout(() => S && renderHome(S), 15000); // elapsed time
 }
@@ -1461,13 +1647,13 @@ function renderHomeDetails(st) {
   let world = 'Starts when you press Play';
   if (a.busy) world = sentence(a.status || a.title || 'Working');
   else if (s.worldProblem) world = 'Needs review';
-  else if (sv === 'running') world = 'Running on this PC · ' + plural(s.server.zones, 'zone') + ' up';
+  else if (sv === 'running') world = 'Running on ' + W.pc + ' · ' + plural(s.server.zones, 'zone') + ' up';
   else if (!s.pack.installed) world = 'Not set up yet';
   const rows = [
-    ['Game folder', c.dir ? (c.valid && c.rof2 ? 'Rain of Fear 2 · ' + c.dir : sentence(c.problem)) : 'Not chosen yet'],
+    ['Game folder', c.dir ? (c.valid && c.fits ? W.client + ' · ' + c.dir : sentence(c.problem)) : 'Not chosen yet'],
     ['World', world],
     ['Server', s.pack.installed ? s.pack.installed + (s.pack.update && s.pack.update.newer ? ' · update ' + s.pack.update.available + ' available' : '') : 'Not installed'],
-    ['Connection', local ? 'This PC · plays offline' : 'Other PCs connect to ' + s.server.endpoint],
+    ['Connection', local ? capital(W.pc) + ' · plays offline' : 'Other PCs connect to ' + s.server.endpoint],
   ];
   const box = clear($('home-rows'));
   for (const [k, v] of rows) box.append(el('div', {}, el('b', {text: k}), v));
@@ -1477,7 +1663,7 @@ function renderHomeDetails(st) {
 async function homeAction(op) {
   const s = S && S.snapshot;
   switch (op) {
-    case 'play': dismissedFailure = 0; return task('/api/play');
+    case 'play': dismissedFailure = 0; return play();
     case 'client': return task('/api/client/start');
     case 'focus':
       try { const r = await post('/api/client/focus'); if (!r.focused) notice('The game window could not be brought to the front; use the taskbar.'); } catch (e) { fail(e); }
@@ -1485,13 +1671,12 @@ async function homeAction(op) {
     case 'restart': return serverAction('restart');
     case 'stop': return stopServer();
     case 'usefolder': {
-      const found = (candidates || []).filter(f => f.rof2);
-      if (found.length > 1) return chooseFolder(found);
-      if (!found.length) return chooseFolder([]);
+      const found = fitting();
+      if (found.length !== 1) return chooseFolder();
       try { await post('/api/client/folder', {dir: found[0].dir}); } catch (e) { fail(e); return; }
-      return task('/api/play');
+      return play();
     }
-    case 'folder': return chooseFolder((candidates || []).filter(f => f.rof2));
+    case 'folder': return chooseFolder();
     case 'find': return findCharacter();
     case 'help': return getHelp();
     case 'recovery': return reviewBackups();
@@ -1499,7 +1684,8 @@ async function homeAction(op) {
     case 'waiting': return whatsHappening();
     case 'exit': return howToExit();
     case 'login': return popup('Signing in', [
-      para('At the EverQuest login screen, type an account name and a password of your choice. The first time, that creates your account on this PC.'),
+      para(s.world.needsLogin ? 'Play asks for an account name and a password of your choice and makes the account on ' + W.pc + '. Type the same ones at the EverQuest login screen.'
+        : 'At the EverQuest login screen, type an account name and a password of your choice. The first time, that creates your account on ' + W.pc + '.'),
       para('Use the same name and password every time: a different name opens a different, empty account.'),
     ]);
   }
@@ -1508,21 +1694,21 @@ $('home-cta').addEventListener('click', () => homeAction($('home-cta').dataset.o
 $('home-secondary').addEventListener('click', () => homeAction($('home-secondary').dataset.op));
 $('home-app-install').addEventListener('click', () => $('app-update-install').click());
 
-function chooseFolder(found) {
-  const list = el('div', {class: 'candidates'});
-  for (const f of found) {
-    list.append(el('button', {type: 'button', class: 'secondary', onclick: async () => {
-      $('home-dialog').close();
-      try { await post('/api/client/folder', {dir: f.dir}); } catch (e) { fail(e); }
-    }}, f.dir, el('small', {text: 'Rain of Fear 2'})));
-  }
+function chooseFolder() {
+  const all = candidates || [];
+  const use = dir => { $('home-dialog').close(); useFolder(dir); };
   popup('Choose your game folder', [
-    para('Choose the EverQuest Rain of Fear 2 folder: the one that contains ', bold('eqgame.exe'), '. MultiEQ backs up every file it changes there.'),
-    found.length ? list : para('No Rain of Fear 2 folder was found in the usual places.'),
+    para(W.world + ' needs ' + W.need + '. Choose the folder that contains ', bold('eqgame.exe'), '. MultiEQ backs up every file it changes there.'),
+    all.length ? el('div', {class: 'candidates'}, all.map(f => folderButton(f, use))) : para('No EverQuest folder was found in the usual places' + (W.linux ? ': your home folder, the SD card, Steam’s libraries and the Windows drives of Proton, Lutris, Heroic and Bottles.' : '.')),
   ], [['Browse…', async () => {
-    const dir = await openBrowser('folder', 'Choose the EverQuest folder', S && S.snapshot.client.dir);
+    const dir = await browseGame(S && S.snapshot.client.dir);
     if (dir) await useFolder(dir);
-  }, true], ['Cancel', null]]);
+  }, true], ['Look again', async () => {
+    set('home-dialog-title', 'Looking for EverQuest…');
+    try { await findCandidates(true); } catch (e) { fail(e); }
+    chooseFolder();
+    return true;
+  }], ['Cancel', null]]);
 }
 
 function charRow(c, mine) {
@@ -1566,7 +1752,7 @@ function getHelp(about) {
     : (S.snapshot.server.problem || (r && !r.ok ? r.title + ': ' + r.message : ''));
   const content = [para('Save a short report for the person helping you. You decide who gets it: nothing is sent anywhere.')];
   if (problem) content.push(el('p', {class: 'example'}, bold('What happened'), el('br'), problem));
-  content.push(para('It has the MultiEQ and server versions, what went wrong and the end of the recent logs. Passwords and your Windows user name are taken out.'));
+  content.push(para('It has the MultiEQ and server versions, what went wrong and the end of the recent logs. Passwords and your user name are taken out.'));
   popup('Get help', content, [['Save help report', async () => {
     let res;
     try { res = await post('/api/help/report', {problem}); } catch (e) { fail(e); return true; }
@@ -1598,7 +1784,7 @@ function reviewUpdate() {
   const u = S.snapshot.pack.update || {};
   popup('Server update', [
     para('Your installed server ', bold(S.snapshot.pack.installed || '—'), ' keeps working; the update can wait until you finish playing.'),
-    el('p', {class: 'example'}, bold('Triptych ' + (u.available || '')), el('br'), (real(u.createdAt) ? 'Built ' + when(u.createdAt) + '. ' : '') + (u.download ? 'About ' + bytes(u.download) + ' to download; files that did not change stay on this PC.' : '')),
+    el('p', {class: 'example'}, bold(W.world + ' ' + (u.available || '')), el('br'), (real(u.createdAt) ? 'Built ' + when(u.createdAt) + '. ' : '') + (u.download ? 'About ' + bytes(u.download) + ' to download; files that did not change stay on ' + W.pc + '.' : '')),
     para('Installing checks every download first and backs up your world at the next start. If anything fails, the installed files are put back.'),
   ], [['Install now', () => { $('home-dialog').close(); $('update-install').click(); }, true], ['Later', null]]);
 }
@@ -1626,8 +1812,8 @@ function helpMenu() {
   if (S.activity.busy) return whatsHappening();
   if (s.worldProblem || startFailure(S) || (s.server.state === 'running' && s.server.problem)) return getHelp();
   if (s.client.running > 0) return howToExit();
-  popup('Playing Triptych', [
-    para('Press ', bold('Play Triptych'), '. MultiEQ starts your world and opens EverQuest for you.'),
+  popup('Playing ' + W.world, [
+    para('Press ', bold('Play ' + W.world), '. MultiEQ starts your world and opens EverQuest for you.'),
     para('Use the same account name and password every time. If your characters seem to be missing, check which account they belong to before changing any files.'),
   ], [['Find my character', findCharacter, true], ['User guide', () => { $('home-dialog').close(); openGuide('index'); }], ['Save help report', getHelp], ['Close', null]]);
 }
@@ -1642,6 +1828,7 @@ function openGuide(topic) {
 // The login reminder of the Advanced Play page says the same as Home.
 function loginNote(s) {
   const si = signIn(s);
+  if (si.make) return s.server.state === 'running' ? 'Make an account under Customize → Players, or sign in twice with a new name: the first try creates the account.' : 'Play asks for the account name and password you want and makes the account.';
   if (si.first) return 'At the login screen, choose an account name and password: the first login creates the account. Use the same ones next time.';
   if (si.login) return 'At the login screen, sign in as ' + si.login + (si.character ? ' to find ' + si.character : '') + '.';
   return 'At the login screen, sign in with your usual account name and password.';
@@ -1662,6 +1849,7 @@ function onTab(tab) {
   if (tab === 'players' && S && S.snapshot.database.imported && !$('account-list').children.length) loadPlayers();
   if (tab === 'logs') { loadLogFiles(); flushLog(); }
   if (tab === 'addon') loadAddon();
+  if (tab === 'client') loadProton();
 }
 
 // ---- events from the launcher ------------------------------------------------------------------------------------------

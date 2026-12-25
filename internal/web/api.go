@@ -228,7 +228,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 			writeError(w, http.StatusNotImplemented, errors.New("only the Linux launcher adds itself to Steam"))
 			return
 		}
-		reply(w, map[string]bool{"ok": true}, s.AddToSteam(s.L().Snapshot().World.ID))
+		note, err := s.AddToSteam(s.L().Snapshot().World.ID)
+		reply(w, map[string]string{"note": note}, err)
 	})
 	mux.HandleFunc("GET /api/client/check", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]bool{"ok": true}, s.L().CheckGame())

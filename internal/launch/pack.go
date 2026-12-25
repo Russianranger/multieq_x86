@@ -17,6 +17,7 @@ type UpdateInfo struct {
 	CheckedAt time.Time `json:"checkedAt"`
 	Available string    `json:"available"`
 	CreatedAt string    `json:"createdAt"`
+	Repo      string    `json:"repo"` // the source it was built from
 	Commit    string    `json:"commit"`
 	Channel   string    `json:"channel"`
 	Newer     bool      `json:"newer"` // newer than the installed pack
@@ -59,7 +60,7 @@ func (l *Launcher) CheckForUpdate(ctx context.Context) UpdateInfo {
 	if err != nil {
 		info.Error = err.Error()
 	} else {
-		info.Available, info.CreatedAt, info.Commit, info.Channel = m.Version, m.CreatedAt, m.Source.Commit, m.Channel
+		info.Available, info.CreatedAt, info.Repo, info.Commit, info.Channel = m.Version, m.CreatedAt, m.Source.Repo, m.Source.Commit, m.Channel
 		installed := l.InstalledPack()
 		info.Newer = installed == nil || (installed.Version != m.Version && !newer(installed, m))
 		info.Download = l.downloadSize(m)

@@ -3,8 +3,6 @@ package launch
 import (
 	"bytes"
 	"context"
-	"debug/pe"
-	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -23,26 +21,8 @@ import (
 // takpClientDir is a folder the TAKP world accepts as its game.
 func takpClientDir(t *testing.T) string {
 	t.Helper()
-	var b bytes.Buffer
-	b.WriteString("MZ")
-	b.Write(make([]byte, 58))
-	binary.Write(&b, binary.LittleEndian, uint32(64))
-	b.WriteString("PE\x00\x00")
-	binary.Write(&b, binary.LittleEndian, pe.FileHeader{Machine: pe.IMAGE_FILE_MACHINE_I386, TimeDateStamp: uint32(time.Date(2002, 12, 4, 0, 0, 0, 0, time.UTC).Unix())})
-	b.Write(make([]byte, 64))
 	dir := filepath.Join(t.TempDir(), "TAKP")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for name, body := range map[string][]byte{
-		"eqgame.exe": b.Bytes(), "eqmain.dll": b.Bytes(), "eqgfx_dx8.dll": b.Bytes(), "eqmac.exe": []byte("mac"),
-		"eqstr_en.txt": []byte("strings"), "spells_en.txt": []byte("the client's own spells"), "qeynos.s3d": []byte("zone"),
-		"EQW.dll": []byte("an older eqw"), "eqhost.txt": []byte("[Login Servers]\r\n{\r\n\"loginserver.takproject.net:6000\"\r\n}\r\n"),
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	launchtest.MakeTAKPClient(t, dir)
 	return dir
 }
 

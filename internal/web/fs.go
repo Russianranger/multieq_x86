@@ -10,6 +10,7 @@ import (
 
 	"github.com/Russianranger/multieq_x86/internal/eqclient"
 	"github.com/Russianranger/multieq_x86/internal/procs"
+	"github.com/Russianranger/multieq_x86/internal/steam"
 )
 
 // The window has its own folder browser: a web page cannot learn a folder's
@@ -21,7 +22,9 @@ type fsEntry struct {
 	Path string `json:"path"`
 	Dir  bool   `json:"dir"`
 	Size int64  `json:"size"`
-	Game bool   `json:"game"` // holds eqgame.exe
+	Game bool   `json:"game"`          // holds eqgame.exe
+	Has  string `json:"has,omitempty"` // which EverQuest that is
+	Fits bool   `json:"fits,omitempty"`
 }
 
 type fsPlace struct {
@@ -45,11 +48,26 @@ var fileKinds = []string{".sql", ".sql.gz", ".zip"}
 
 func (s *Server) places() []fsPlace {
 	var out []fsPlace
+	add := func(name, p string) {
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			out = append(out, fsPlace{Name: name, Path: p})
+		}
+	}
 	if home, err := os.UserHomeDir(); err == nil {
+		if runtime.GOOS != "windows" {
+			add("Home", home)
+			add("Games", filepath.Join(home, "Games"))
+		}
 		for _, sub := range []string{"Desktop", "Downloads", "Documents"} {
-			p := filepath.Join(home, sub)
-			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
-				out = append(out, fsPlace{Name: sub, Path: p})
+			add(sub, filepath.Join(home, sub))
+		}
+		if st, ok := steam.Find(home); ok && runtime.GOOS == "linux" {
+			for i, lib := range st.Libraries {
+				name := "Steam games"
+				if i > 0 {
+					name += " (" + driveName(lib) + ")"
+				}
+				add(name, filepath.Join(lib, "steamapps", "common"))
 			}
 		}
 	}
@@ -58,13 +76,34 @@ func (s *Server) places() []fsPlace {
 	}
 	out = append(out, fsPlace{Name: "Backups", Path: s.L().Paths.Backups()})
 	for _, d := range procs.Drives() {
-		name := d
-		if runtime.GOOS == "windows" {
-			name = "Drive " + strings.TrimSuffix(d, `:\`)
-		}
-		out = append(out, fsPlace{Name: name, Path: d})
+		out = append(out, fsPlace{Name: driveName(d), Path: d})
 	}
 	return out
+}
+
+// driveName is what the window calls a drive, or the drive a folder is on.
+func driveName(p string) string {
+	if runtime.GOOS == "windows" {
+		return "Drive " + strings.TrimSuffix(p, `:\`)
+	}
+	for _, mounts := range []string{"/run/media/", "/media/", "/mnt/"} {
+		if rest, ok := strings.CutPrefix(p, mounts); ok {
+			// /run/media/deck/<name of the card>, or /run/media/mmcblk0p1
+			parts := strings.Split(rest, "/")
+			name := parts[0]
+			if user := filepath.Base(os.Getenv("HOME")); len(parts) > 1 && name == user {
+				name = parts[1]
+			}
+			if strings.HasPrefix(name, "mmcblk") {
+				return "SD card"
+			}
+			return "Drive " + name
+		}
+	}
+	if p == "/" {
+		return "File system"
+	}
+	return p
 }
 
 func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +161,10 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 		}
 		fe := fsEntry{Name: name, Path: full, Dir: isDir}
 		if isDir {
-			fe.Game = eqclient.Has(full, eqclient.ExeName)
+			if fe.Game = eqclient.Has(full, eqclient.ExeName); fe.Game {
+				f := s.L().CheckClientFolder(full)
+				fe.Has, fe.Fits = f.Has, f.Fits
+			}
 		} else if fi, err := e.Info(); err == nil {
 			fe.Size = fi.Size()
 		}

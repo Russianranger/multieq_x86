@@ -62,8 +62,9 @@ type Server struct {
 	// Load builds the launcher of another world, for the world switch; nil
 	// when there is only this one.
 	Load func(world string) (*launch.Launcher, Info, error)
-	// AddToSteam adds a world to the Steam library (Linux); nil elsewhere.
-	AddToSteam func(world string) error
+	// AddToSteam adds a world to the Steam library (Linux) and says what
+	// happened, or what is left for the player to do; nil elsewhere.
+	AddToSteam func(world string) (note string, err error)
 	// PickFolder shows the system's folder dialog; nil when there is none.
 	PickFolder func(ctx context.Context, title, start string) (string, error)
 	// Open shows a folder in Explorer; nil means it is not available.
@@ -175,6 +176,7 @@ func (s *Server) adopt(l *launch.Launcher) {
 type WorldChoice struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
+	About    string `json:"about"`
 	Selected bool   `json:"selected"`
 	// Available is false for a world that has no server for this system yet.
 	Available bool `json:"available"`
@@ -184,7 +186,7 @@ func (s *Server) worlds() []WorldChoice {
 	now := s.L().Snapshot().World.ID
 	var out []WorldChoice
 	for _, w := range launch.Worlds {
-		out = append(out, WorldChoice{ID: w.ID, Name: w.Name, Selected: w.ID == now, Available: w.ID == now || (s.Load != nil && w.PackTag() != "")})
+		out = append(out, WorldChoice{ID: w.ID, Name: w.Name, About: w.About, Selected: w.ID == now, Available: w.ID == now || (s.Load != nil && w.PackTag() != "")})
 	}
 	return out
 }
