@@ -520,7 +520,18 @@ func TestZoneStatusAnswers(t *testing.T) {
 	if z, _ := parseZoneStatus("World Locked: No\r\nZoneservers online:\r\n1 servers listed. 1 servers online.\r\n0 zones are static zones, 0 zones are booted zones, 0 zones available.\n\r"); z.Ready() {
 		t.Fatal("a zone server still booting counts as ready")
 	}
+	z, err = parseZoneStatus(takpZoneReply)
+	if err != nil || z != (ZoneStatus{Online: 2, Booted: 1, Available: 1}) {
+		t.Fatalf("TAKP: %+v %v", z, err)
+	}
 }
+
+// takpZoneReply is the same answer as TAKP's world writes it.
+const takpZoneReply = "World Locked: No\r\nZoneservers online:\r\n" +
+	"  1 :: D  :: 127.0.0.1:7000 :: 1 :: 127.0.0.1:7000 :: qeynos2 (2) :: (4120)\r\n" +
+	"  2 :: D  :: 127.0.0.1:7001 :: 0 :: 127.0.0.1:7001 :: AVAILABLE :: (4121)\r\n" +
+	"  2 servers online.\r\n" +
+	"  0 zones are static zones, 1 zones are booted zones, 1 zones available.\x00\r\n> "
 
 // zoneReply is world's answer as zonelist.cpp writes it to a local console.
 const zoneReply = "World Locked: No\r\nZoneservers online:\r\n" +

@@ -9,9 +9,12 @@ import (
 )
 
 // What differs between MariaDB for Windows and for Linux: the setup tool's
-// options, how the root password is set, and where the socket lives. The
-// database files are the same on both, so a world's folder can be copied
-// from one to the other while its server is stopped.
+// options, how the root password is set, and where the socket lives.
+//
+// Table names keep their case on Linux, MariaDB's default there and what
+// TRASC on Android has: TAKP's login tables are written with capitals, and its
+// server asks for them that way. All of Triptych's are in lower case, so its
+// worlds move between Windows and Linux too.
 
 const windows = runtime.GOOS == "windows"
 
@@ -34,9 +37,6 @@ func (m *Instance) platformLines() []string {
 		"socket=" + filepath.Join(m.ConfDir, "mysql.sock"),
 		"pid-file=" + filepath.Join(m.ConfDir, "mysql.pid"),
 		"skip-name-resolve",
-		// Table names ignore case and are stored in lower case, as on
-		// Windows. A world made on one system then works on the other.
-		"lower_case_table_names=1",
 	}
 	if fi, err := os.Stat(filepath.Join(m.baseDir(), "share")); err == nil && fi.IsDir() {
 		lines = append(lines, "basedir="+m.baseDir())
@@ -70,7 +70,7 @@ func (m *Instance) installArgs() []string {
 		args = append(args, "--basedir="+m.baseDir())
 	}
 	return append(args, "--datadir="+m.DataDir, "--auth-root-authentication-method=normal", "--skip-test-db",
-		"--skip-name-resolve", "--lower-case-table-names=1")
+		"--skip-name-resolve", "--force") // --force: do not look up the computer's name, which fails offline
 }
 
 // writeInitFile prepares the SQL that gives root its password and removes

@@ -28,11 +28,11 @@ type ZoneStatus struct {
 func (z ZoneStatus) Ready() bool { return z.Static+z.Booted+z.Available > 0 }
 
 // zoneSummary matches the end of world's answer to "zonestatus" (world
-// zonelist.cpp, ZSList::SendZoneStatus):
+// zonelist.cpp, ZSList::SendZoneStatus). TAKP's leaves out the first count:
 //
 //	3 servers listed. 3 servers online.
 //	0 zones are static zones, 1 zones are booted zones, 2 zones available.
-var zoneSummary = regexp.MustCompile(`(\d+) servers listed\.\s*(\d+) servers online\.[\s\S]*?(\d+) zones are static zones, (\d+) zones are booted zones, (\d+) zones available`)
+var zoneSummary = regexp.MustCompile(`(\d+) servers online\.\s*(\d+) zones are static zones, (\d+) zones are booted zones, (\d+) zones available`)
 
 // errUnknownReply means world answered in a way MultiEQ does not know.
 var errUnknownReply = errors.New("world's console gave an answer MultiEQ does not know")
@@ -47,7 +47,7 @@ func parseZoneStatus(out string) (ZoneStatus, error) {
 		return ZoneStatus{}, fmt.Errorf("%w (%q)", errUnknownReply, last)
 	}
 	n := func(i int) int { v, _ := strconv.Atoi(m[i]); return v }
-	return ZoneStatus{Online: n(2), Static: n(3), Booted: n(4), Available: n(5)}, nil
+	return ZoneStatus{Online: n(1), Static: n(2), Booted: n(3), Available: n(4)}, nil
 }
 
 // QueryZones asks world's console on 127.0.0.1 for its zone servers.

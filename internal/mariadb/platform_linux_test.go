@@ -82,7 +82,7 @@ func TestLinuxConfigStaysInTheWorldFolder(t *testing.T) {
 	}
 	ini, _ := os.ReadFile(m.myIni())
 	for _, want := range []string{"socket=" + m.ConfDir + "/mysql.sock\r\n", "pid-file=" + m.ConfDir + "/mysql.pid\r\n",
-		"lower_case_table_names=1\r\n", "bind-address=127.0.0.1\r\n", "basedir=" + m.baseDir() + "\r\n"} {
+		"bind-address=127.0.0.1\r\n", "basedir=" + m.baseDir() + "\r\n"} {
 		if !strings.Contains(string(ini), want) {
 			t.Errorf("my.ini lacks %q:\n%s", want, ini)
 		}
@@ -125,10 +125,18 @@ func TestRealMariaDB(t *testing.T) {
 		t.Error("the password file is still there after the first start")
 	}
 	fatal(m.EnsureUser(ctx, "eqemu", "secret"))
-	_, err = m.Query(ctx, "CREATE DATABASE w; CREATE TABLE w.tblMixedCase (id int); INSERT INTO w.tblmixedcase VALUES (7)")
+	_, err = m.Query(ctx, "CREATE DATABASE w; CREATE TABLE w.tblMixedCase (id int); INSERT INTO w.tblMixedCase VALUES (7)")
 	fatal(err)
-	if n, err := m.RowCount(ctx, "w", "tblMixedCase"); err != nil || n != 1 {
-		t.Fatalf("rows = %d, %v: table names do not ignore case", n, err)
+	// A dump from another computer names the user who made it. The trigger
+	// works all the same.
+	other := "USE `w`;\nCREATE TABLE log (id int);\nDELIMITER ;;\n" +
+		"/*!50003 CREATE*/ /*!50017 DEFINER=`trasc`@`127.0.0.1`*/ /*!50003 TRIGGER seen AFTER INSERT ON tblMixedCase FOR EACH ROW\n" +
+		"BEGIN INSERT INTO log VALUES (NEW.id); END */;;\nDELIMITER ;\n"
+	fatal(m.Import(ctx, strings.NewReader(other), 0, nil))
+	_, err = m.Query(ctx, "INSERT INTO w.tblMixedCase VALUES (8)")
+	fatal(err)
+	if n, err := m.RowCount(ctx, "w", "log"); err != nil || n != 1 {
+		t.Fatalf("the trigger wrote %d rows, %v", n, err)
 	}
 
 	// Without the password nobody gets in, by any name.
@@ -153,7 +161,7 @@ func TestRealMariaDB(t *testing.T) {
 		t.Errorf("not a clean shutdown:\n%s", log)
 	}
 	fatal(m.Start(ctx))
-	if n, err := m.RowCount(ctx, "w", "tblmixedcase"); err != nil || n != 1 {
+	if n, err := m.RowCount(ctx, "w", "tblMixedCase"); err != nil || n != 2 {
 		t.Fatalf("after the restore and a restart: %d rows, %v", n, err)
 	}
 	fatal(m.Stop(ctx))
