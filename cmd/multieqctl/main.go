@@ -2,14 +2,18 @@
 // (it is what CI runs) and for troubleshooting.
 //
 //	multieqctl [flags] launch          set up, start the server and open the game
+//	multieqctl [flags] clients         list the EverQuest folders found here, and
+//	                                   which ones the world can use
 //	multieqctl [flags] restore-client  put back the original game files
+//	multieqctl [flags] add-login NAME  make an account for the TAKP login screen; the
+//	                                   password is read from the first line of input
 //	multieqctl [flags] status          print what the launcher window shows, as JSON
 //	multieqctl [flags] build-addon     build the client add-on (dinput8.dll) on this PC
 //	multieqctl version
 //
-// With -no-client only the server is set up and started. With -smoke the
-// server is checked for that long and then stopped; otherwise it keeps
-// running until Ctrl+C.
+// -world chooses the world (triptych or takp). With -no-client only the server
+// is set up and started. With -smoke the server is checked for that long and
+// then stopped; otherwise it keeps running until Ctrl+C.
 //
 // build-addon downloads Microsoft's C++ compiler the first time (pass
 // -accept-msvc-license to accept its license terms), builds dinput8.dll from
@@ -18,6 +22,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -28,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/app"
@@ -108,15 +114,15 @@ func main() {
 	)
 	flag.Var(&addonSwitches, "addon-switch", "build-addon: name=on|off for a switch of the add-on's _options.h (repeatable)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: multieqctl [flags] launch|restore-client|status|build-addon|backup-check|version\n\n")
+		fmt.Fprintf(os.Stderr, "usage: multieqctl [flags] launch|clients|restore-client|add-login NAME|status|build-addon|backup-check|version\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() != 1 {
+	cmd := flag.Arg(0)
+	if want := map[string]int{"add-login": 2}[cmd]; flag.NArg() != max(want, 1) {
 		flag.Usage()
 		os.Exit(2)
 	}
-	cmd := flag.Arg(0)
 	if cmd == "version" {
 		fmt.Println("multieqctl", buildinfo.Version)
 		return
@@ -157,6 +163,27 @@ func main() {
 	case "status":
 		out, _ := json.MarshalIndent(l.Snapshot(), "", "  ")
 		fmt.Println(string(out))
+	case "clients":
+		found := l.FindClientFolders()
+		for _, f := range found {
+			if f.Fits {
+				fmt.Printf("fits    %s (%s)\n", f.Dir, f.Has)
+			} else {
+				fmt.Printf("no      %s (%s)\n        %s\n", f.Dir, f.Has, f.Problem)
+			}
+		}
+		if len(found) == 0 {
+			fmt.Println("No EverQuest folder was found in the usual places; pass -client <folder>.")
+		}
+	case "add-login":
+		password, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		ctx, cancel := interruptible()
+		defer cancel()
+		err := l.SaveLogin(ctx, flag.Arg(1), strings.TrimRight(password, "\r\n"), false)
+		l.StopServers(context.Background())
+		if err != nil {
+			fail(err)
+		}
 	case "restore-client":
 		msg, err := l.RestoreClient()
 		if err != nil {
@@ -164,7 +191,7 @@ func main() {
 		}
 		fmt.Println(msg)
 	case "backup-check":
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, cancel := interruptible()
 		defer cancel()
 		err := backupCheck(ctx, l)
 		l.StopServers(context.Background())
@@ -172,13 +199,13 @@ func main() {
 			fail(err)
 		}
 	case "build-addon":
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, cancel := interruptible()
 		defer cancel()
 		if err := buildAddon(ctx, l, *addonSource, addonSwitches, *acceptLicense, *addonOut); err != nil {
 			fail(err)
 		}
 	case "launch":
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, cancel := interruptible()
 		defer cancel()
 		if err := l.Launch(ctx, launch.Options{NoClient: *noClient, Offline: *offline}); err != nil {
 			l.StopServers(context.Background())
@@ -207,6 +234,12 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+}
+
+// interruptible ends at Ctrl+C and when the system asks the program to end;
+// the server is stopped in order then.
+func interruptible() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 type multiFlag []string
@@ -358,13 +391,13 @@ func backupCheck(ctx context.Context, l *launch.Launcher) error {
 		var out string
 		err := l.WithDB(ctx, func(db *mariadb.Instance, name string) error {
 			var err error
-			out, err = db.Query(ctx, strings.ReplaceAll(sql, "@db", "`"+name+"`"))
+			out, err = db.Query(ctx, strings.NewReplacer("@db", "`"+name+"`", "@name", "'"+name+"'").Replace(sql))
 			return err
 		})
 		return strings.TrimSpace(out), err
 	}
 	tables := func() (int, error) {
-		out, err := q("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='release_peq'")
+		out, err := q("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=@name")
 		if err != nil {
 			return 0, err
 		}

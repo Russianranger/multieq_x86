@@ -250,3 +250,16 @@ func TestPackTags(t *testing.T) {
 		t.Error("found a world that does not exist")
 	}
 }
+
+// A new account has no character yet; the player still hears its name.
+func TestLoginAdviceNamesTheOnlyAccount(t *testing.T) {
+	l := newTAKP(t, t.TempDir(), t.TempDir(), &launchtest.RecUI{})
+	l.keepPlayers(&PlayerSummary{Logins: 1, OnlyLogin: "rowan"})
+	if got := l.LoginAdvice(); got != "At the login screen, sign in as rowan." {
+		t.Errorf("advice = %q", got)
+	}
+	l.keepPlayers(&PlayerSummary{Logins: 2})
+	if got := l.LoginAdvice(); !strings.Contains(got, "your usual account name") {
+		t.Errorf("advice with two accounts = %q", got)
+	}
+}

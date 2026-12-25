@@ -20,8 +20,9 @@ import (
 // thrown away when the world is replaced.
 type PlayerSummary struct {
 	At         time.Time        `json:"at"`
-	Logins     int              `json:"logins"`     // account names that can sign in
-	Characters []CharacterBrief `json:"characters"` // most recently played first
+	Logins     int              `json:"logins"`              // account names that can sign in
+	OnlyLogin  string           `json:"onlyLogin,omitempty"` // that name, when there is one and it has no character yet
+	Characters []CharacterBrief `json:"characters"`          // most recently played first
 }
 
 // CharacterBrief is one character and the account name to sign in with.
@@ -109,6 +110,13 @@ func (l *Launcher) refreshPlayers(ctx context.Context, db *mariadb.Instance, nam
 			if r := rows(out, 1); len(r) == 1 {
 				s.Logins, _ = strconv.Atoi(r[0][0])
 				break
+			}
+		}
+	}
+	if s.Logins == 1 && len(s.Characters) == 0 {
+		if out, err := db.Query(ctx, fmt.Sprintf("SELECT HEX(%s) FROM `%s`.%s LIMIT 1", t.LoginName, name, t.Logins)); err == nil {
+			if r := rows(out, 1); len(r) == 1 {
+				s.OnlyLogin = unhex(r[0][0])
 			}
 		}
 	}
@@ -201,6 +209,9 @@ func (l *Launcher) LoginAdvice() string {
 func (l *Launcher) knownLogin(p *PlayerSummary) (login, character string) {
 	if p == nil {
 		return "", ""
+	}
+	if len(p.Characters) == 0 {
+		return p.OnlyLogin, ""
 	}
 	logins := map[string]bool{}
 	for _, c := range p.Characters {

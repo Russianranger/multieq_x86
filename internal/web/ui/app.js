@@ -1458,6 +1458,7 @@ const bold = t => el('b', {text: t});
 // Who plays here: the account the player chose, or the only one there is.
 function knownLogin(s) {
   const p = s.players, chars = (p && p.characters) || [];
+  if (p && !chars.length) return p.onlyLogin || '';
   const mine = S && S.prefs && S.prefs.account;
   if (mine && chars.some(c => c.login === mine)) return mine;
   const logins = [...new Set(chars.map(c => c.login).filter(Boolean))];
