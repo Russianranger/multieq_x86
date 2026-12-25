@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/eqclient"
+	"github.com/Russianranger/multieq_x86/internal/eqemu"
 	"github.com/Russianranger/multieq_x86/internal/pack"
 	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/state"
@@ -194,7 +195,7 @@ func (l *Launcher) Snapshot() Snapshot {
 			}
 		}
 	}
-	if zones, err := procs.List([]string{"zone.exe"}); err == nil {
+	if zones, err := procs.List([]string{eqemu.Exe("zone")}); err == nil {
 		for _, z := range zones {
 			if within(z.Path, l.Paths.Server()) {
 				s.Server.Zones++

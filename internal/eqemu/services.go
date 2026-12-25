@@ -45,8 +45,8 @@ type Step struct {
 // Programs lists every executable the launcher starts from the server folder,
 // in the order they should be stopped. zone.exe is started by eqlaunch.
 var Programs = []string{
-	"zone.exe", "eqlaunch.exe", "queryserv.exe", "ucs.exe", "world.exe", "loginserver.exe",
-	"shared_memory.exe", "export_client_files.exe", "import_client_files.exe",
+	Exe("zone"), Exe("eqlaunch"), Exe("queryserv"), Exe("ucs"), Exe("world"), Exe("loginserver"),
+	Exe("shared_memory"), Exe("export_client_files"), Exe("import_client_files"),
 }
 
 // MigrateStep applies database updates and exits. The launcher has already made
@@ -54,7 +54,7 @@ var Programs = []string{
 func MigrateStep() Step {
 	return Step{
 		Name:    "Updating the game database",
-		Program: "world.exe",
+		Program: Exe("world"),
 		Args:    []string{"database:updates", "--skip-backup"},
 		Kind:    RunToExit,
 		Timeout: 90 * time.Minute,
@@ -66,7 +66,7 @@ func MigrateStep() Step {
 func SharedMemoryStep() Step {
 	return Step{
 		Name:    "Loading items and spells",
-		Program: "shared_memory.exe",
+		Program: Exe("shared_memory"),
 		Kind:    RunToExit,
 		Timeout: 20 * time.Minute,
 		LogName: "console-shared-memory.log",
@@ -78,7 +78,7 @@ func SharedMemoryStep() Step {
 func ExportStep() Step {
 	return Step{
 		Name:    "Exporting spell and skill files for the game",
-		Program: "export_client_files.exe",
+		Program: Exe("export_client_files"),
 		Kind:    RunToExit,
 		Timeout: 20 * time.Minute,
 		LogName: "console-export-client-files.log",
@@ -91,11 +91,11 @@ func Services(zoneLauncher string) []Step {
 		zoneLauncher = "peq"
 	}
 	return []Step{
-		{Name: "Starting the login server", Program: "loginserver.exe", Kind: Service, WaitTCP: LoginWorldPort, Timeout: 2 * time.Minute, LogName: "console-loginserver.log"},
-		{Name: "Starting the world server", Program: "world.exe", Kind: Service, WaitTCP: WorldTCPPort, Timeout: 30 * time.Minute, LogName: "console-world.log"},
-		{Name: "Starting chat", Program: "ucs.exe", Kind: Service, Settle: 2 * time.Second, LogName: "console-ucs.log"},
-		{Name: "Starting the query server", Program: "queryserv.exe", Kind: Service, Settle: time.Second, LogName: "console-queryserv.log"},
-		{Name: "Starting the zones", Program: "eqlaunch.exe", Args: []string{zoneLauncher}, Kind: Service, Settle: 3 * time.Second, LogName: "console-eqlaunch.log"},
+		{Name: "Starting the login server", Program: Exe("loginserver"), Kind: Service, WaitTCP: LoginWorldPort, Timeout: 2 * time.Minute, LogName: "console-loginserver.log"},
+		{Name: "Starting the world server", Program: Exe("world"), Kind: Service, WaitTCP: WorldTCPPort, Timeout: 30 * time.Minute, LogName: "console-world.log"},
+		{Name: "Starting chat", Program: Exe("ucs"), Kind: Service, Settle: 2 * time.Second, LogName: "console-ucs.log"},
+		{Name: "Starting the query server", Program: Exe("queryserv"), Kind: Service, Settle: time.Second, LogName: "console-queryserv.log"},
+		{Name: "Starting the zones", Program: Exe("eqlaunch"), Args: []string{zoneLauncher}, Kind: Service, Settle: 3 * time.Second, LogName: "console-eqlaunch.log"},
 	}
 }
 

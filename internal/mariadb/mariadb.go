@@ -1,7 +1,7 @@
 // Package mariadb runs a private MariaDB instance for the game server: its own
 // data folder and port, bound to 127.0.0.1, started and stopped by the launcher.
-// Nothing is installed as a Windows service and no password appears on a
-// command line after the first setup step.
+// Nothing is installed as a service. No password appears on a command line,
+// except in the first setup step on Windows.
 package mariadb
 
 import (
@@ -53,13 +53,10 @@ func (m *Instance) exe(names ...string) (string, error) {
 }
 
 // Server and tool programs.
-func (m *Instance) serverExe() (string, error) { return m.exe("mariadbd", "mysqld") }
-func (m *Instance) clientExe() (string, error) { return m.exe("mariadb", "mysql") }
-func (m *Instance) adminExe() (string, error)  { return m.exe("mariadb-admin", "mysqladmin") }
-func (m *Instance) dumpExe() (string, error)   { return m.exe("mariadb-dump", "mysqldump") }
-func (m *Instance) installExe() (string, error) {
-	return m.exe("mariadb-install-db", "mysql_install_db")
-}
+func (m *Instance) serverExe() (string, error)  { return m.exe("mariadbd", "mysqld") }
+func (m *Instance) clientExe() (string, error)  { return m.exe("mariadb", "mysql") }
+func (m *Instance) adminExe() (string, error)   { return m.exe("mariadb-admin", "mysqladmin") }
+func (m *Instance) dumpExe() (string, error)    { return m.exe("mariadb-dump", "mysqldump") }
 func (m *Instance) upgradeExe() (string, error) { return m.exe("mariadb-upgrade", "mysql_upgrade") }
 
 // Initialized reports whether the data folder holds a database system.
@@ -77,7 +74,7 @@ func (m *Instance) WriteConfig() error {
 	if err := os.MkdirAll(m.ConfDir, 0o755); err != nil {
 		return err
 	}
-	server := strings.Join([]string{
+	server := strings.Join(append([]string{
 		"# Written by MultiEQ. Changes are overwritten at the next launch.",
 		"[mysqld]",
 		"datadir=" + slash(m.DataDir),
@@ -88,8 +85,7 @@ func (m *Instance) WriteConfig() error {
 		"innodb_buffer_pool_size=512M",
 		"innodb_log_file_size=256M",
 		"innodb_flush_log_at_trx_commit=2",
-		"",
-	}, "\r\n")
+	}, m.platformLines()...), "\r\n") + "\r\n"
 	// [client] is read by every tool, and a tool stops on an option it does
 	// not know (mariadb-admin has no max-allowed-packet), so only the
 	// connection goes there and the rest in the groups of the tools that use it.
@@ -162,7 +158,7 @@ func (m *Instance) Initialize(ctx context.Context) error {
 	}
 	p, err := procs.Start(procs.Spec{
 		Name: "MariaDB setup", Path: exe, Dir: m.BinDir,
-		Args:    []string{"--datadir=" + m.DataDir, "--port=" + strconv.Itoa(m.Port), "--password=" + m.RootPassword},
+		Args:    m.installArgs(),
 		LogPath: m.logPath("mariadb-setup.log"), Lines: m.Lines,
 	})
 	if err != nil {
@@ -173,6 +169,9 @@ func (m *Instance) Initialize(ctx context.Context) error {
 	}
 	if !m.Initialized() {
 		return errors.New("setting up the database did not create the system tables (see mariadb-setup.log)")
+	}
+	if err := m.writeInitFile(); err != nil {
+		return err
 	}
 	return os.Remove(m.initMarker())
 }
@@ -238,8 +237,9 @@ func (m *Instance) Start(ctx context.Context) error {
 	}
 	p, err := procs.Start(procs.Spec{
 		Name: "MariaDB", Path: exe, Dir: m.BinDir,
-		Args:    []string{"--defaults-file=" + m.myIni(), "--console"},
+		Args:    m.serverArgs(),
 		LogPath: m.logPath("mariadb.log"),
+		Outlive: true,
 	})
 	if err != nil {
 		return err
@@ -254,7 +254,7 @@ func (m *Instance) Start(ctx context.Context) error {
 	for {
 		_, qerr := m.Query(ctx, "SELECT 1")
 		if qerr == nil {
-			return nil
+			return m.passwordSet()
 		}
 		if time.Now().After(deadline) || p.Exited() {
 			p.Kill()

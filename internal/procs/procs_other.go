@@ -1,27 +1,32 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package procs
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
 )
 
-// Init does nothing outside Windows.
+// This file lets the launcher build on other systems (macOS) for development.
+
+// Init does nothing here.
 func Init() error { return nil }
 
-func sysProcAttr(bool) *syscall.SysProcAttr { return nil }
+func sysProcAttr(Spec) *syscall.SysProcAttr { return nil }
+
+func terminate(p *os.Process) error { return p.Signal(syscall.SIGTERM) }
 
 func startCmd(cmd *exec.Cmd, _ bool) (*exec.Cmd, error) { return cmd, cmd.Start() }
 
-// List is only implemented on Windows.
+// List is only implemented on Windows and Linux.
 func List([]string) ([]ProcessInfo, error) { return nil, nil }
 
-// KillUnder is only implemented on Windows.
+// KillUnder is only implemented on Windows and Linux.
 func KillUnder(string, []string, ...int) ([]ProcessInfo, error) { return nil, nil }
 
-// PortOwners is only implemented on Windows.
+// PortOwners is only implemented on Windows and Linux.
 func PortOwners([]int, []int) ([]PortUse, error) { return nil, nil }
 
 // FreeSpace returns the bytes available on the file system holding path.
@@ -61,3 +66,5 @@ func WaitExit(pid int, timeout time.Duration) bool {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }

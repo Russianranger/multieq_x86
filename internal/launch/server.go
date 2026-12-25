@@ -278,7 +278,7 @@ func (l *Launcher) saveManifest(m *pack.Manifest) error {
 // stopStrays ends server programs left from an earlier session (only ones that
 // run from this world's folder).
 func (l *Launcher) stopStrays() {
-	names := append([]string{"mariadbd.exe", "mysqld.exe"}, eqemu.Programs...)
+	names := append([]string{eqemu.Exe("mariadbd"), eqemu.Exe("mysqld")}, eqemu.Programs...)
 	killed, err := procs.KillUnder(l.Paths.Data, names, l.ownPIDs()...)
 	for _, k := range killed {
 		l.logf("Closed a leftover %s (process %d).", k.Name, k.PID)
@@ -504,7 +504,7 @@ func (l *Launcher) startServices(ctx context.Context, m *pack.Manifest) error {
 		return err
 	}
 	go l.watchServices()
-	if world := l.service("world.exe"); world != nil {
+	if world := l.service(eqemu.Exe("world")); world != nil {
 		go l.watchZones(world)
 	}
 	return nil
@@ -555,9 +555,9 @@ func (l *Launcher) stopServer(ctx context.Context) StopReport {
 		var world *procs.Proc
 		for _, p := range svcs {
 			switch p.Name {
-			case "eqlaunch.exe":
+			case eqemu.Exe("eqlaunch"):
 				p.Kill()
-			case "world.exe":
+			case eqemu.Exe("world"):
 				world = p
 			}
 		}
@@ -582,7 +582,7 @@ func (l *Launcher) stopServer(ctx context.Context) StopReport {
 		}
 	}
 	// Zones are started by eqlaunch, so they are not in svcs.
-	procs.KillUnder(l.Paths.Server(), []string{"zone.exe"})
+	procs.KillUnder(l.Paths.Server(), []string{eqemu.Exe("zone")})
 	for i := len(svcs) - 1; i >= 0; i-- {
 		svcs[i].Kill()
 	}
@@ -627,7 +627,7 @@ func (l *Launcher) LastStopClean() bool {
 func (l *Launcher) waitZonesSaved(ctx context.Context, world *procs.Proc, wait time.Duration) bool {
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
-		zones, _ := procs.List([]string{"zone.exe"})
+		zones, _ := procs.List([]string{eqemu.Exe("zone")})
 		left := 0
 		for _, z := range zones {
 			if strings.HasPrefix(strings.ToLower(z.Path), strings.ToLower(l.Paths.Server())) {

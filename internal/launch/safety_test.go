@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Russianranger/multieq_x86/internal/eqemu"
 	"github.com/Russianranger/multieq_x86/internal/launch/launchtest"
 	"github.com/Russianranger/multieq_x86/internal/pack"
 	"github.com/Russianranger/multieq_x86/internal/procs"
@@ -492,13 +493,13 @@ func TestServerWaitsForZones(t *testing.T) {
 	}
 
 	// A program that stops on its own is a problem too.
-	l.service("queryserv.exe").Kill()
+	l.service(eqemu.Exe("queryserv")).Kill()
 	time.Sleep(200 * time.Millisecond)
 	snap = l.Snapshot().Server
 	if snap.Critical || !strings.Contains(snap.Problem, "queryserv") {
 		t.Fatalf("queryserv stopping: %+v", snap)
 	}
-	l.service("world.exe").Kill()
+	l.service(eqemu.Exe("world")).Kill()
 	time.Sleep(200 * time.Millisecond)
 	snap = l.Snapshot().Server
 	if !snap.Critical || !strings.Contains(snap.Problem, "world") {

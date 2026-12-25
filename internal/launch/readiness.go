@@ -107,10 +107,10 @@ func (l *Launcher) waitForZones(ctx context.Context) error {
 	var lastErr error
 	failures := 0 // console answers that could not be used, in a row
 	for {
-		if p := l.service("world.exe"); p == nil || p.Exited() {
+		if p := l.service(eqemu.Exe("world")); p == nil || p.Exited() {
 			return errors.New("world stopped while the zones were starting (details in logs\\console-world.log)")
 		}
-		if p := l.service("eqlaunch.exe"); p == nil || p.Exited() {
+		if p := l.service(eqemu.Exe("eqlaunch")); p == nil || p.Exited() {
 			return errors.New("the zone launcher (eqlaunch) stopped while the zones were starting (details in logs\\console-eqlaunch.log)")
 		}
 		z, err := QueryZones(eqemu.TelnetPort)
@@ -161,7 +161,7 @@ func (l *Launcher) service(name string) *procs.Proc {
 // zonePrograms counts zone.exe processes started from the server folder.
 func (l *Launcher) zonePrograms() int {
 	n := 0
-	if zones, err := procs.List([]string{"zone.exe"}); err == nil {
+	if zones, err := procs.List([]string{eqemu.Exe("zone")}); err == nil {
 		for _, z := range zones {
 			if within(z.Path, l.Paths.Server()) {
 				n++
@@ -246,7 +246,7 @@ func serviceProblem(list []ProcessView) (problem string, critical bool) {
 			continue
 		}
 		switch strings.ToLower(p.Name) {
-		case "ucs.exe", "queryserv.exe":
+		case eqemu.Exe("ucs"), eqemu.Exe("queryserv"):
 			minor = append(minor, p.Name)
 		default:
 			core = append(core, p.Name)

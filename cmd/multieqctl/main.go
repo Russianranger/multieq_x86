@@ -299,7 +299,7 @@ func smokeTest(ctx context.Context, l *launch.Launcher, d time.Duration) error {
 		case <-time.After(5 * time.Second):
 		}
 	}
-	zones, _ := procs.List([]string{"zone.exe"})
+	zones, _ := procs.List([]string{eqemu.Exe("zone")})
 	z, _ := launch.QueryZones(eqemu.TelnetPort)
 	fmt.Printf("%d zone processes running; world reports %d zone servers online (%d static, %d booted, %d available).\n",
 		len(zones), z.Online, z.Static, z.Booted, z.Available)
@@ -316,7 +316,7 @@ func checkStopped(l *launch.Launcher) error {
 	if running, _, _ := l.DatabaseState(); running {
 		return fmt.Errorf("the database kept running after the server stopped")
 	}
-	names := append([]string{"mariadbd.exe", "mysqld.exe"}, eqemu.Programs...)
+	names := append([]string{eqemu.Exe("mariadbd"), eqemu.Exe("mysqld")}, eqemu.Programs...)
 	left, _ := procs.List(names)
 	for _, p := range left {
 		if strings.HasPrefix(strings.ToLower(p.Path), strings.ToLower(l.Paths.Data)) {

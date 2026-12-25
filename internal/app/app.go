@@ -236,7 +236,7 @@ func migrateV01(root, world, legacySettings, settings string, useLegacy bool) ([
 	}
 	if len(moving) > 0 {
 		// A server left running by the old launcher would keep its files locked.
-		names := append([]string{"mariadbd.exe", "mysqld.exe"}, eqemu.Programs...)
+		names := append([]string{eqemu.Exe("mariadbd"), eqemu.Exe("mysqld")}, eqemu.Programs...)
 		if killed, _ := procs.KillUnder(root, names); len(killed) > 0 {
 			notes = append(notes, fmt.Sprintf("Closed %d server programs left running by the old launcher.", len(killed)))
 		}

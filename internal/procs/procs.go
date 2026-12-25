@@ -1,6 +1,7 @@
 // Package procs starts and stops the server programs: hidden, with their
-// console output in log files (and optionally streamed line by line), and on
-// Windows inside a job object so nothing outlives the launcher.
+// console output in log files (and optionally streamed line by line), and tied
+// to the launcher so nothing outlives it: by a job object on Windows, by the
+// parent-death signal on Linux.
 package procs
 
 import (
@@ -36,6 +37,10 @@ type Spec struct {
 	// hidden, and outside the launcher's job so it survives the launcher.
 	// Used for the game.
 	Visible bool
+	// Outlive keeps the program running if the launcher dies (Linux). MariaDB
+	// is started this way: the zones save when the launcher dies, and they
+	// need the database for it. The next start closes it.
+	Outlive bool
 }
 
 // Proc is a started program.
@@ -53,7 +58,7 @@ func Start(spec Spec) (*Proc, error) {
 	cmd := exec.Command(spec.Path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
-	cmd.SysProcAttr = sysProcAttr(spec.Visible)
+	cmd.SysProcAttr = sysProcAttr(spec)
 	p := &Proc{Name: spec.Name, cmd: cmd, done: make(chan struct{})}
 
 	if !spec.Visible {
@@ -134,6 +139,9 @@ func (p *Proc) ExitCode() int {
 	if !p.Exited() {
 		return -1
 	}
+	if p.cmd.ProcessState == nil {
+		return 0 // adopted: only its parent learns the code
+	}
 	return p.cmd.ProcessState.ExitCode()
 }
 
@@ -166,7 +174,7 @@ func (p *Proc) Wait(ctx context.Context, timeout time.Duration) error {
 
 // Kill ends the program and waits briefly for it to go.
 func (p *Proc) Kill() {
-	if p.Exited() {
+	if p == nil || p.Exited() {
 		return
 	}
 	_ = p.cmd.Process.Kill()
@@ -174,6 +182,44 @@ func (p *Proc) Kill() {
 	case <-p.done:
 	case <-time.After(10 * time.Second):
 	}
+}
+
+// Stop asks the program to end and gives it up to grace before it is ended by
+// force. On Windows a program without a window cannot be asked: it is ended
+// at once.
+func (p *Proc) Stop(grace time.Duration) {
+	if p == nil || p.Exited() {
+		return
+	}
+	if terminate(p.cmd.Process) == nil {
+		select {
+		case <-p.done:
+			return
+		case <-time.After(grace):
+		}
+	}
+	p.Kill()
+}
+
+// Adopt follows a process the launcher did not start itself: the game, which
+// on SteamOS is started by the program Steam runs. Its exit code is unknown
+// (0).
+func Adopt(name string, pid int) (*Proc, error) {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return nil, err
+	}
+	if pid <= 0 || !alive(pid) {
+		return nil, fmt.Errorf("%s (process %d) is not running", name, pid)
+	}
+	p := &Proc{Name: name, cmd: &exec.Cmd{Process: proc}, done: make(chan struct{}), started: time.Now()}
+	go func() {
+		for alive(pid) {
+			time.Sleep(500 * time.Millisecond)
+		}
+		close(p.done)
+	}()
+	return p, nil
 }
 
 // explainExit turns the Windows status codes a program most often dies with

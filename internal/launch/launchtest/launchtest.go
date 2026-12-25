@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Russianranger/multieq_x86/internal/eqemu"
 	"github.com/Russianranger/multieq_x86/internal/pack"
 )
 
@@ -128,8 +129,8 @@ func MakePack(t *testing.T, fake string, version string, createdAt ...string) st
 		pack.CompMariaDB: {exe("bin/mariadbd"), exe("bin/mariadb"), exe("bin/mariadb-admin"), exe("bin/mariadb-dump"),
 			exe("bin/mariadb-install-db"), exe("bin/mariadb-upgrade"), {Name: "COPYING", Body: []byte("GPL")}},
 		pack.CompPerl: {{Name: "perl/bin/perl.exe", Body: []byte("perl")}, {Name: "c/bin/libgcc.dll", Body: []byte("dll")}},
-		pack.CompServer: {exe("world.exe"), exe("loginserver.exe"), exe("ucs.exe"), exe("queryserv.exe"), exe("eqlaunch.exe"),
-			exe("shared_memory.exe"), exe("export_client_files.exe"),
+		pack.CompServer: {exe(eqemu.Exe("world")), exe(eqemu.Exe("loginserver")), exe(eqemu.Exe("ucs")), exe(eqemu.Exe("queryserv")), exe(eqemu.Exe("eqlaunch")),
+			exe(eqemu.Exe("shared_memory")), exe(eqemu.Exe("export_client_files")),
 			{Name: "eqemu_config.json.example", Body: read(filepath.Join(here(), "..", "..", "eqemu", "testdata", "eqemu_config.json.example"))},
 			{Name: "login.json.example", Body: read(filepath.Join(here(), "..", "..", "eqemu", "testdata", "login.json.example"))},
 			{Name: "patch_RoF2.conf", Body: []byte("OP_x=0x1")},

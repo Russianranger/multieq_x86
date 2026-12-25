@@ -31,6 +31,22 @@ func TestMain(m *testing.M) {
 	case "marker":
 		os.WriteFile(os.Getenv("PROCS_MARKER"), []byte("started"), 0o644)
 		os.Exit(0)
+	case "launcher":
+		// A launcher with a zone and a database, for the test that kills it.
+		dir := os.Getenv("PROCS_MARKER")
+		for name, spec := range map[string]Spec{
+			"zone":     {Name: "zone", Path: os.Getenv("PROCS_ZONE")},
+			"mariadbd": {Name: "mariadbd", Path: os.Getenv("PROCS_DB"), Outlive: true},
+		} {
+			spec.Env = append(os.Environ(), "PROCS_HELPER=sleep")
+			p, err := Start(spec)
+			if err != nil {
+				os.Exit(2)
+			}
+			os.WriteFile(filepath.Join(dir, name+".pid"), []byte(fmt.Sprint(p.Pid())), 0o644)
+		}
+		time.Sleep(time.Minute)
+		os.Exit(0)
 	case "listen":
 		l, err := net.Listen("tcp", "127.0.0.1:"+os.Getenv("PROCS_PORT"))
 		if err != nil {

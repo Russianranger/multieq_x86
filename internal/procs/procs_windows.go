@@ -4,6 +4,7 @@ package procs
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -152,8 +153,8 @@ func Init() error {
 	return jobInitErr
 }
 
-func sysProcAttr(visible bool) *syscall.SysProcAttr {
-	if visible {
+func sysProcAttr(s Spec) *syscall.SysProcAttr {
+	if s.Visible {
 		flags := uint32(0)
 		if jobSelf {
 			flags |= createBreakawayFromJob
@@ -162,6 +163,13 @@ func sysProcAttr(visible bool) *syscall.SysProcAttr {
 	}
 	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 }
+
+// terminate ends a program at once: Windows has no gentler way for a program
+// without a window.
+func terminate(p *os.Process) error { return p.Kill() }
+
+// alive reports whether a process still runs.
+func alive(pid int) bool { return !WaitExit(pid, 0) }
 
 func startCmd(cmd *exec.Cmd, visible bool) (*exec.Cmd, error) {
 	err := cmd.Start()
@@ -381,7 +389,7 @@ func Drives() []string {
 // before an update, so nothing else depends on that.
 func StartDetached(path string, args ...string) error {
 	cmd := exec.Command(path, args...)
-	cmd.SysProcAttr = sysProcAttr(true)
+	cmd.SysProcAttr = sysProcAttr(Spec{Visible: true})
 	err := cmd.Start()
 	if err != nil && jobSelf {
 		var info jobExtendedLimits

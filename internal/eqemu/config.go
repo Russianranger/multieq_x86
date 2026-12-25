@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 )
 
@@ -91,6 +92,12 @@ func RenderWorldConfig(template []byte, in ConfigInput) ([]byte, error) {
 		{"server.world.telnet.ip", "127.0.0.1"},
 		{"server.world.telnet.port", strconv.Itoa(TelnetPort)},
 		{"server.world.telnet.enabled", "true"},
+	}
+	if runtime.GOOS != "windows" {
+		sets = append(sets, struct {
+			path string
+			val  any
+		}{"server.launcher.exe", "./zone"})
 	}
 	// loginserver1 is ignored by world while "loginserver" exists; keep it consistent anyway.
 	if _, ok := o.get("server.world.loginserver1"); ok {
