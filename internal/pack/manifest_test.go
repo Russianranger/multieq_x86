@@ -35,6 +35,9 @@ func TestParseRoundTripAndDefaults(t *testing.T) {
 	if m.Server.LoginPort != 5999 || m.Server.WorldDB != "release_peq" || m.Server.ZoneLauncher != "peq" {
 		t.Fatalf("defaults not applied: %+v", m.Server)
 	}
+	if m.World != Triptych || m.Platform != Windows {
+		t.Fatalf("a pack that does not say so is for Triptych on Windows, got %s on %s", m.World, m.Platform)
+	}
 	if c, ok := m.Component(CompMariaDB); !ok || c.File != "mariadb.zip" {
 		t.Fatalf("Component lookup failed: %+v %v", c, ok)
 	}
@@ -51,6 +54,8 @@ func TestValidateRejectsProblems(t *testing.T) {
 		"duplicate id":  func(m *Manifest) { m.Components = append(m.Components, m.Components[0]) },
 		"zero size":     func(m *Manifest) { m.Components[2].Size = 0 },
 		"bad port":      func(m *Manifest) { m.Server.LoginPort = 70000 },
+		"other world":   func(m *Manifest) { m.World = "titanium" },
+		"other system":  func(m *Manifest) { m.Platform = "amiga" },
 		"bad zone pool": func(m *Manifest) { m.Server.ZoneLauncher = "peq; drop" },
 	}
 	for name, mutate := range cases {
@@ -75,5 +80,30 @@ func TestParseLowercasesHashes(t *testing.T) {
 	}
 	if got.Components[0].SHA256 != strings.ToLower(m.Components[0].SHA256) {
 		t.Fatalf("hash not lowercased: %s", got.Components[0].SHA256)
+	}
+}
+
+func TestTAKPPackNeedsNoPerl(t *testing.T) {
+	m := validManifest()
+	m.World, m.Platform = TAKP, Linux
+	var without []Component
+	for _, c := range m.Components {
+		if c.ID != CompPerl {
+			without = append(without, c)
+		}
+	}
+	m.Components = without
+	data, _ := m.Marshal()
+	got, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Server != (ServerInfo{LoginPort: 6000, WorldDB: "takp", ZoneLauncher: "takp"}) {
+		t.Fatalf("defaults = %+v", got.Server)
+	}
+	m.World = Triptych
+	data, _ = m.Marshal()
+	if _, err := Parse(data); err == nil || !strings.Contains(err.Error(), "perl") {
+		t.Fatalf("a Triptych pack without Perl: %v", err)
 	}
 }

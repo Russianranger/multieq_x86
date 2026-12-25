@@ -1,5 +1,5 @@
 // Package pack describes a server pack: the set of release assets the launcher
-// downloads to run the Triptych server on Windows, and the manifest.json that
+// downloads to run a world's server on one system, and the manifest.json that
 // lists them with their SHA-256 hashes.
 package pack
 
@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -20,28 +21,49 @@ const ManifestFile = "manifest.json"
 
 // Component IDs.
 const (
-	CompServer   = "server"   // Windows x64 server binaries, DLLs, opcode files, config templates
+	CompServer   = "server"   // x64 server binaries, their libraries, opcode files, config templates
 	CompMaps     = "maps"     // maps/ (.map, .nav, .zon)
 	CompQuests   = "quests"   // quests/ including quests/plugins and quests/lua_modules
 	CompClient   = "client"   // client overlay: dinput8.dll, uifiles/, Resources/
-	CompPerl     = "perl"     // Strawberry Perl portable runtime the server was built against
-	CompMariaDB  = "mariadb"  // MariaDB for Windows x64 (the world dump needs MariaDB, not MySQL)
-	CompDatabase = "database" // release-peq.zip world snapshot, imported on first install only
+	CompPerl     = "perl"     // the Perl the server was built against (Triptych; TAKP's quests are Lua)
+	CompMariaDB  = "mariadb"  // MariaDB x64 (the world dump needs MariaDB, not MySQL)
+	CompDatabase = "database" // the starter world, imported on first install only
 	CompSymbols  = "symbols"  // optional .pdb files for crash reports
 	// CompAddonSource is the client add-on's source (Release-NMS-Client), for
 	// building dinput8.dll on the PC with the player's own switches. Optional.
 	CompAddonSource = "addon-source"
 )
 
-// RequiredComponents must be present in every manifest.
+// RequiredComponents must be present in a manifest for Triptych. A TAKP pack
+// has them all but Perl.
 var RequiredComponents = []string{
 	CompServer, CompMaps, CompQuests, CompClient, CompPerl, CompMariaDB, CompDatabase,
 }
 
+// Worlds a pack can be for, and the systems it can run on.
+const (
+	Triptych = "triptych"
+	TAKP     = "takp"
+	Windows  = "windows"
+	Linux    = "linux"
+)
+
+// Requires reports whether a pack for world must have the component id.
+func Requires(world, id string) bool {
+	if world == TAKP && id == CompPerl {
+		return false
+	}
+	return slices.Contains(RequiredComponents, id)
+}
+
 // Manifest is the contents of manifest.json.
 type Manifest struct {
-	Schema     int         `json:"schema"`
-	Name       string      `json:"name"`
+	Schema int    `json:"schema"`
+	Name   string `json:"name"`
+	// World and Platform say what the pack is for. Packs from before they
+	// were added are for Triptych on Windows.
+	World      string      `json:"world,omitempty"`
+	Platform   string      `json:"platform,omitempty"`
 	Version    string      `json:"version"`
 	Channel    string      `json:"channel"`
 	CreatedAt  string      `json:"createdAt"`
@@ -59,7 +81,7 @@ type Source struct {
 
 // ServerInfo carries facts the launcher needs to run this pack.
 type ServerInfo struct {
-	LoginPort    int    `json:"loginPort"`    // client-facing UDP port for RoF2 (written to eqhost.txt)
+	LoginPort    int    `json:"loginPort"`    // client-facing UDP port (written to eqhost.txt)
 	WorldDB      string `json:"worldDb"`      // schema the database snapshot creates
 	ZoneLauncher string `json:"zoneLauncher"` // eqlaunch pool name from the launcher table
 }
@@ -97,15 +119,30 @@ func Parse(data []byte) (*Manifest, error) {
 	return &m, nil
 }
 
+// Defaults are the server facts of a pack that does not state them.
+func Defaults(world string) ServerInfo {
+	if world == TAKP {
+		return ServerInfo{LoginPort: 6000, WorldDB: "takp", ZoneLauncher: "takp"}
+	}
+	return ServerInfo{LoginPort: 5999, WorldDB: "release_peq", ZoneLauncher: "peq"}
+}
+
 func (m *Manifest) applyDefaults() {
+	if m.World == "" {
+		m.World = Triptych
+	}
+	if m.Platform == "" {
+		m.Platform = Windows
+	}
+	def := Defaults(m.World)
 	if m.Server.LoginPort == 0 {
-		m.Server.LoginPort = 5999
+		m.Server.LoginPort = def.LoginPort
 	}
 	if m.Server.WorldDB == "" {
-		m.Server.WorldDB = "release_peq"
+		m.Server.WorldDB = def.WorldDB
 	}
 	if m.Server.ZoneLauncher == "" {
-		m.Server.ZoneLauncher = "peq"
+		m.Server.ZoneLauncher = def.ZoneLauncher
 	}
 	for i := range m.Components {
 		m.Components[i].SHA256 = strings.ToLower(m.Components[i].SHA256)
@@ -120,6 +157,12 @@ func (m *Manifest) Validate() error {
 	}
 	if !safeNameRe.MatchString(m.Version) {
 		problems = append(problems, fmt.Sprintf("version %q is empty or has unsafe characters", m.Version))
+	}
+	if m.World != Triptych && m.World != TAKP {
+		problems = append(problems, fmt.Sprintf("world %q is not known; update the launcher", m.World))
+	}
+	if m.Platform != Windows && m.Platform != Linux {
+		problems = append(problems, fmt.Sprintf("platform %q is not known; update the launcher", m.Platform))
 	}
 	if m.Server.LoginPort <= 0 || m.Server.LoginPort > 65535 {
 		problems = append(problems, fmt.Sprintf("login port %d is out of range", m.Server.LoginPort))
@@ -151,7 +194,7 @@ func (m *Manifest) Validate() error {
 		}
 	}
 	for _, id := range RequiredComponents {
-		if !seen[id] {
+		if Requires(m.World, id) && !seen[id] {
 			problems = append(problems, fmt.Sprintf("required component %q is missing", id))
 		}
 	}

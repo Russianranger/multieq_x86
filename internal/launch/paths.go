@@ -19,6 +19,7 @@ import (
 //	database\         my.ini, client.cnf and mysql\ (the databases)
 //	server\           server programs, maps, quests, configs and server logs
 //	backups\          database backups
+//	proton\           the game's Windows drive for Proton (Linux)
 //	client-backup\    originals of every game file the launcher changed
 //	logs\             launcher log, server consoles, MariaDB logs
 //	exports\          log bundles and other files made for the user
@@ -34,6 +35,8 @@ func (p Paths) Perl() string          { return p.join("runtime", "perl") }
 func (p Paths) MariaDB() string       { return p.join("runtime", "mariadb") }
 func (p Paths) MariaDBBin() string    { return p.join("runtime", "mariadb", "bin") }
 func (p Paths) ClientOverlay() string { return p.join("runtime", "client") }
+func (p Paths) DirectX() string       { return p.join("runtime", "directx") } // Microsoft's D3DX files (Linux)
+func (p Paths) Proton() string        { return p.join("proton") }             // the game's Windows drive (Linux)
 func (p Paths) DBConf() string        { return p.join("database") }
 func (p Paths) DBData() string        { return p.join("database", "mysql") }
 func (p Paths) Server() string        { return p.join("server") }

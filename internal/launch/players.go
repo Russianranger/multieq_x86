@@ -72,18 +72,19 @@ func (l *Launcher) LookUpPlayers(ctx context.Context) (*PlayerSummary, error) {
 // refreshPlayers reads the summary from the running database and keeps it.
 func (l *Launcher) refreshPlayers(ctx context.Context, db *mariadb.Instance, name string) (*PlayerSummary, error) {
 	s := &PlayerSummary{At: time.Now().UTC()}
+	t := l.world().Server.Tables
 	// The name typed at the login screen is the login server's account name;
 	// world names its game account after it, so that is the fallback.
 	query := func(withLogin bool) string {
 		login, join := "a.name", ""
 		if withLogin {
-			login = "COALESCE(la.account_name,a.name)"
-			join = fmt.Sprintf(" LEFT JOIN `%s`.login_accounts la ON la.id=a.lsaccount_id AND la.source_loginserver=a.ls_id", name)
+			login = "COALESCE(l." + t.LoginName + ",a.name)"
+			join = fmt.Sprintf(" LEFT JOIN `%s`.%s l ON %s", name, t.Logins, t.LoginOf)
 		}
 		return fmt.Sprintf("SELECT HEX(c.name),c.level,c.class,HEX(COALESCE(NULLIF(z.long_name,''),z.short_name,'')),HEX(COALESCE(%[2]s,'')),c.last_login "+
 			"FROM `%[1]s`.character_data c LEFT JOIN `%[1]s`.account a ON a.id=c.account_id%[3]s "+
-			"LEFT JOIN `%[1]s`.zone z ON z.zoneidnumber=c.zone_id AND z.version=0 "+
-			"WHERE c.deleted_at IS NULL ORDER BY c.last_login DESC LIMIT %[4]d", name, login, join, maxBriefCharacters)
+			"LEFT JOIN `%[1]s`.zone z ON %[5]s "+
+			"WHERE %[6]s ORDER BY c.last_login DESC LIMIT %[4]d", name, login, join, maxBriefCharacters, t.Zone, t.Living)
 	}
 	out, err := db.Query(ctx, query(true))
 	if err != nil {
@@ -103,7 +104,7 @@ func (l *Launcher) refreshPlayers(ctx context.Context, db *mariadb.Instance, nam
 		s.Characters = append(s.Characters, c)
 	}
 	s.Logins = -1
-	for _, table := range []string{"login_accounts", "account"} {
+	for _, table := range []string{t.Logins, "account"} {
 		if out, err := db.Query(ctx, fmt.Sprintf("SELECT COUNT(*) FROM `%s`.%s", name, table)); err == nil {
 			if r := rows(out, 1); len(r) == 1 {
 				s.Logins, _ = strconv.Atoi(r[0][0])
@@ -142,7 +143,7 @@ func (l *Launcher) notePlayers(ctx context.Context) {
 
 // loginAccounts counts the names that can sign in, or -1 when unknown.
 func (l *Launcher) loginAccounts(ctx context.Context) int {
-	out, err := l.dbInstance().Query(ctx, fmt.Sprintf("SELECT COUNT(*) FROM `%s`.login_accounts", l.worldDB()))
+	out, err := l.dbInstance().Query(ctx, fmt.Sprintf("SELECT COUNT(*) FROM `%s`.%s", l.worldDB(), l.world().Server.Tables.Logins))
 	if err != nil {
 		return -1
 	}
@@ -180,6 +181,9 @@ func className(id int) string {
 // only one there is).
 func (l *Launcher) LoginAdvice() string {
 	p := l.PlayerSummaryCached()
+	if l.world().Server.OwnLogins && p != nil && p.Logins == 0 {
+		return "At the login screen, choose an account name and password and sign in twice: the first try creates the account."
+	}
 	if p != nil && p.Logins == 0 && len(p.Characters) == 0 {
 		return "At the login screen, choose an account name and password: the first login creates the account. Use the same ones next time."
 	}

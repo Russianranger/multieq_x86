@@ -191,7 +191,7 @@ func inspectDump(ctx context.Context, path, world string, allowPartial bool) (Du
 	case allowPartial && tables["rule_values"]:
 		info.Partial = true
 	default:
-		return info, fmt.Errorf("%s has %d tables and lacks %s: it is not a complete Triptych world; nothing was changed", info.File, info.Tables, strings.Join(missing, " and "))
+		return info, fmt.Errorf("%s has %d tables and lacks %s: it is not a complete world database; nothing was changed", info.File, info.Tables, strings.Join(missing, " and "))
 	}
 	return info, nil
 }

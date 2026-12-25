@@ -1,6 +1,6 @@
-// Package eqemu knows how the Triptych (EQEmu) server is laid out and run:
-// its two config files, the order its programs start in, the ports they use and
-// the environment they need.
+// Package eqemu knows how the servers (Triptych's EQEmu and TAKP's EQMacEmu)
+// are laid out and run: their two config files, the order their programs start
+// in, the ports they use and the environment they need.
 package eqemu
 
 import (
@@ -21,6 +21,7 @@ const (
 
 // ConfigInput is everything the launcher fills into the two configs.
 type ConfigInput struct {
+	Server        *Server // nil means Triptych
 	WorldKey      string
 	WorldAddress  string // address clients use to reach world; 127.0.0.1 for one PC
 	LoginAccount  string
@@ -33,6 +34,14 @@ type ConfigInput struct {
 	// AutoCreateAccounts lets the login server create an account for a name
 	// it does not know.
 	AutoCreateAccounts bool
+}
+
+func (in ConfigInput) takp() bool { return in.Server == TAKP }
+
+// setting is a value the launcher puts at a dotted path of a config.
+type setting struct {
+	path string
+	val  any
 }
 
 func (in ConfigInput) check() error {
@@ -66,10 +75,7 @@ func RenderWorldConfig(template []byte, in ConfigInput) ([]byte, error) {
 		in.LoginAccount = "login"
 	}
 	port := strconv.Itoa(in.DBPort)
-	sets := []struct {
-		path string
-		val  any
-	}{
+	sets := []setting{
 		{"server.world.key", in.WorldKey},
 		{"server.world.address", in.WorldAddress},
 		{"server.world.localaddress", in.WorldAddress},
@@ -94,22 +100,24 @@ func RenderWorldConfig(template []byte, in ConfigInput) ([]byte, error) {
 		{"server.world.telnet.enabled", "true"},
 	}
 	if runtime.GOOS != "windows" {
-		sets = append(sets, struct {
-			path string
-			val  any
-		}{"server.launcher.exe", "./zone"})
+		sets = append(sets, setting{"server.launcher.exe", "./" + Exe("zone")})
+	}
+	if in.takp() {
+		sets = append(sets,
+			// The address the game gets for chat.
+			setting{"server.ucs.host", in.WorldAddress},
+			// TAKP's server has no updater of its own (see launch.Updates).
+			setting{"server.auto_database_updates", false},
+			// This world has no registration with its login server, and says so.
+			setting{"server.world.loginserver.account", ""},
+			setting{"server.world.loginserver.password", ""},
+		)
 	}
 	// loginserver1 is ignored by world while "loginserver" exists; keep it consistent anyway.
 	if _, ok := o.get("server.world.loginserver1"); ok {
 		sets = append(sets,
-			struct {
-				path string
-				val  any
-			}{"server.world.loginserver1.account", in.LoginAccount},
-			struct {
-				path string
-				val  any
-			}{"server.world.loginserver1.password", in.LoginPassword},
+			setting{"server.world.loginserver1.account", in.LoginAccount},
+			setting{"server.world.loginserver1.password", in.LoginPassword},
 		)
 	}
 	for _, s := range sets {
@@ -130,10 +138,7 @@ func RenderLoginConfig(template []byte, in ConfigInput) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", LoginConfigTemplate, err)
 	}
-	sets := []struct {
-		path string
-		val  any
-	}{
+	sets := []setting{
 		{"database.host", in.DBHost},
 		{"database.port", in.DBPort},
 		{"database.user", in.DBUser},
@@ -141,7 +146,23 @@ func RenderLoginConfig(template []byte, in ConfigInput) ([]byte, error) {
 		{"database.db", in.DBName},
 		{"account.auto_create_accounts", in.AutoCreateAccounts},
 		{"worldservers.unregistered_allowed", true},
-		{"web_api.enabled", false},
+	}
+	if in.takp() {
+		address := in.WorldAddress
+		if address == "" {
+			address = "127.0.0.1"
+		}
+		sets = append(sets,
+			setting{"database.salt", in.WorldKey}, // passwords are stored with it (HashLogin)
+			setting{"logsys_database.host", in.DBHost},
+			setting{"logsys_database.port", in.DBPort},
+			setting{"logsys_database.user", in.DBUser},
+			setting{"logsys_database.password", in.DBPassword},
+			setting{"logsys_database.db", in.DBName},
+			setting{"client_configuration.network_ip", address},
+		)
+	} else {
+		sets = append(sets, setting{"web_api.enabled", false})
 	}
 	for _, s := range sets {
 		if err := o.set(s.path, s.val); err != nil {

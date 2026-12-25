@@ -234,8 +234,10 @@ func removable(mounts string) []string {
 			continue
 		}
 		dir := unescapeMount(f[1])
-		for _, root := range []string{"/run/media/", "/media/", "/mnt/"} {
-			if strings.HasPrefix(dir, root) && !slices.Contains(out, dir) {
+		// Under /run/media and /media there may be a folder for each user.
+		for root, depth := range map[string]int{"/run/media/": 2, "/media/": 2, "/mnt/": 1} {
+			rest, ok := strings.CutPrefix(dir, root)
+			if ok && rest != "" && strings.Count(rest, "/") < depth && !slices.Contains(out, dir) {
 				out = append(out, dir)
 			}
 		}

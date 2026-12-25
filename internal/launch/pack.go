@@ -53,6 +53,9 @@ func (l *Launcher) CheckForUpdate(ctx context.Context) UpdateInfo {
 	defer cancel()
 	info := UpdateInfo{CheckedAt: time.Now()}
 	m, err := l.Source.Resolve(ctx)
+	if err == nil {
+		err = l.fits(m)
+	}
 	if err != nil {
 		info.Error = err.Error()
 	} else {
@@ -161,6 +164,9 @@ func (l *Launcher) resolvePack(ctx context.Context) (*pack.Manifest, error) {
 	cctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	m, err := l.Source.Resolve(cctx)
+	if err == nil {
+		err = l.fits(m)
+	}
 	if err == nil {
 		l.src = l.Source
 		if installed != nil && installed.Version != m.Version && newer(installed, m) && l.complete(installed) {

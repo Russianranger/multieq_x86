@@ -87,13 +87,14 @@ func (c *consoleUI) PickClientFolder(found []string) string {
 
 func main() {
 	var (
-		root       = flag.String("root", "", "MultiEQ folder (default: the launcher's, C:\\MultiEQ)")
+		world      = flag.String("world", "", "the world to use: triptych or takp (default: the one used last)")
+		root       = flag.String("root", "", "MultiEQ folder (default: the launcher's: C:\\MultiEQ, or MultiEQ in your home folder)")
 		dataDir    = flag.String("data", "", "use this world folder directly instead of the MultiEQ folder's")
 		settings   = flag.String("settings", "", "settings file (default: settings.json in the world folder)")
 		packDir    = flag.String("pack-dir", "", "install the pack in this folder instead of downloading one")
 		repo       = flag.String("repo", "", "GitHub repository with server packs (owner/name)")
 		testBuilds = flag.Bool("test-builds", false, "allow test builds (pre-releases) of the server")
-		clientDir  = flag.String("client", "", "EverQuest RoF2 game folder")
+		clientDir  = flag.String("client", "", "EverQuest game folder (Rain of Fear 2 for Triptych, the TAKP client for TAKP)")
 		noClient   = flag.Bool("no-client", false, "set up and start only the server")
 		offline    = flag.Bool("offline", false, "do not check for a newer server pack")
 		smoke      = flag.Duration("smoke", 0, "check the running server for this long, then stop it and exit")
@@ -121,7 +122,7 @@ func main() {
 		return
 	}
 	_ = procs.Init()
-	l, in, err := app.Load(app.Options{Root: *root, WorldDir: *dataDir, SettingsPath: *settings})
+	l, in, err := app.Load(app.Options{Root: *root, WorldID: *world, WorldDir: *dataDir, SettingsPath: *settings})
 	if err != nil {
 		fail(err)
 	}
@@ -142,7 +143,9 @@ func main() {
 	if *packDir != "" {
 		l.Source = &launch.DirSource{Dir: *packDir}
 	} else {
-		l.Source = app.GitHub(l.Settings)
+		if *repo != "" || *testBuilds {
+			l.Source = app.GitHub(l.World, l.Settings)
+		}
 	}
 	if *clientDir != "" {
 		if err := l.SetClientDir(*clientDir); err != nil {
@@ -316,7 +319,7 @@ func checkStopped(l *launch.Launcher) error {
 	if running, _, _ := l.DatabaseState(); running {
 		return fmt.Errorf("the database kept running after the server stopped")
 	}
-	names := append([]string{eqemu.Exe("mariadbd"), eqemu.Exe("mysqld")}, eqemu.Programs...)
+	names := append(append([]string(nil), eqemu.DatabasePrograms...), eqemu.Programs...)
 	left, _ := procs.List(names)
 	for _, p := range left {
 		if strings.HasPrefix(strings.ToLower(p.Path), strings.ToLower(l.Paths.Data)) {

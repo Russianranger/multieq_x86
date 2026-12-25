@@ -17,6 +17,7 @@ import (
 // Snapshot is everything the launcher window shows about the world.
 type Snapshot struct {
 	Profile   string       `json:"profile"`
+	World     WorldView    `json:"world"`
 	DataDir   string       `json:"dataDir"`
 	FreeBytes uint64       `json:"freeBytes"`
 	Busy      bool         `json:"busy"`
@@ -32,6 +33,17 @@ type Snapshot struct {
 	// Players is the last known list of characters and their account names
 	// (nil until the world has run once with this launcher).
 	Players *PlayerSummary `json:"players,omitempty"`
+}
+
+// WorldView is what the window needs to know about the kind of world this is.
+type WorldView struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Client     string `json:"client"`     // "rof2" or "takp"
+	ClientName string `json:"clientName"` // "Rain of Fear 2"
+	ClientNeed string `json:"clientNeed"` // "the Rain of Fear 2 client (built …)"
+	// OwnLogins is set when the launcher makes the accounts to sign in with.
+	OwnLogins bool `json:"ownLogins"`
 }
 
 // PackView describes the installed and the newest server pack.
@@ -89,8 +101,9 @@ type ClientView struct {
 	Dir      string `json:"dir"`
 	Valid    bool   `json:"valid"`
 	Problem  string `json:"problem"`
-	RoF2     bool   `json:"rof2"`
-	Patched  bool   `json:"patched"`
+	Fits     bool   `json:"fits"`    // it is the version this world needs
+	Has      string `json:"has"`     // the version it is
+	Patched  bool   `json:"patched"` // RoF2: eqgame.exe has the larger spell book
 	Overlay  bool   `json:"overlay"`
 	Spells   bool   `json:"spells"`
 	Eqhost   string `json:"eqhost"`
@@ -112,6 +125,7 @@ type SettingsView struct {
 	ReleaseRepo       string   `json:"releaseRepo"`
 	AutoUpdate        bool     `json:"autoUpdate"`
 	AllowNewAccounts  bool     `json:"allowNewAccounts"`
+	Proton            string   `json:"proton"`
 }
 
 // FixesView describes the optional repairs.
@@ -122,7 +136,9 @@ type FixesView struct {
 
 // Snapshot collects the current state. It only reads files and memory.
 func (l *Launcher) Snapshot() Snapshot {
-	s := Snapshot{Profile: l.Profile, DataDir: l.Paths.Data, Busy: l.Busy()}
+	w := l.world()
+	s := Snapshot{Profile: w.ID, DataDir: l.Paths.Data, Busy: l.Busy(),
+		World: WorldView{ID: w.ID, Name: w.Name, Client: w.Client.ID, ClientName: w.Client.Name, ClientNeed: w.Client.Describe, OwnLogins: w.Server.OwnLogins}}
 	if free, err := procs.FreeSpace(l.Paths.Data); err == nil {
 		s.FreeBytes = free
 	} else if free, err := procs.FreeSpace(filepath.Dir(l.Paths.Data)); err == nil {
@@ -202,7 +218,7 @@ func (l *Launcher) Snapshot() Snapshot {
 			}
 		}
 	}
-	login := 5999
+	login := w.Server.LoginPort
 	if m != nil {
 		login = m.Server.LoginPort
 	}
@@ -219,12 +235,10 @@ func (l *Launcher) Snapshot() Snapshot {
 	s.Client = ClientView{Dir: dir, Running: games, CardData: l.CardDataReady()}
 	if dir != "" {
 		c := l.checkClient(dir)
-		s.Client.Valid, s.Client.RoF2, s.Client.Patched, s.Client.Problem = c.valid, c.rof2, c.patched, c.problem
+		s.Client.Valid, s.Client.Fits, s.Client.Has, s.Client.Patched, s.Client.Problem = c.valid, c.fits, c.has, c.patched, c.problem
 		if c.valid {
-			_, dllErr := os.Stat(filepath.Join(dir, "dinput8.dll"))
-			s.Client.Overlay = dllErr == nil && in.Client.OverlaySHA != ""
-			_, spellsErr := os.Stat(filepath.Join(dir, "spells_us.txt"))
-			s.Client.Spells = spellsErr == nil && in.Client.ExportedFor != ""
+			s.Client.Overlay = in.Client.OverlaySHA != "" && w.Client.HasOverlay(dir)
+			s.Client.Spells = in.Client.ExportedFor != "" && eqclient.Has(dir, "spells_us.txt")
 			s.Client.Eqhost = in.Client.EqhostTarget
 		}
 	}
@@ -236,7 +250,7 @@ func (l *Launcher) Snapshot() Snapshot {
 		WorldAddress: st.WorldAddress, Addresses: LocalAddresses(), Workers: st.Workers, MaxWorkers: state.MaxWorkers,
 		StopWithGame: st.StopServersWithGame, TestBuilds: st.IncludeTestBuilds, SilenceXMLWarning: st.SilenceXMLWarning,
 		DailyBackup: !st.NoDailyBackup, KeepBackups: st.KeepBackups, ReleaseRepo: st.ReleaseRepo,
-		AutoUpdate: !st.NoAutoUpdate, AllowNewAccounts: st.AllowNewAccounts,
+		AutoUpdate: !st.NoAutoUpdate, AllowNewAccounts: st.AllowNewAccounts, Proton: st.Proton,
 	}
 	s.Fixes.NektulosAvailable, s.Fixes.NektulosApplied = l.NektulosState()
 	return s
@@ -252,14 +266,15 @@ type clientCheck struct {
 	dir     string
 	mod     time.Time
 	size    int64
-	valid   bool
-	rof2    bool
+	valid   bool // it holds an EverQuest
+	fits    bool // the version this world needs
+	has     string
 	patched bool
 	problem string
 }
 
 func (l *Launcher) checkClient(dir string) clientCheck {
-	fi, statErr := os.Stat(filepath.Join(dir, eqclient.ExeName))
+	fi, statErr := os.Stat(eqclient.Path(dir, eqclient.ExeName))
 	l.mu.Lock()
 	cached := l.clientInfo
 	l.mu.Unlock()
@@ -270,15 +285,14 @@ func (l *Launcher) checkClient(dir string) clientCheck {
 	if statErr == nil {
 		c.mod, c.size = fi.ModTime(), fi.Size()
 	}
-	if err := eqclient.Validate(dir); err != nil {
-		c.problem = err.Error()
+	if statErr != nil {
+		c.problem = l.world().Client.Check(dir).Error()
 	} else {
-		c.valid = true
-		needs, err := eqclient.ExeNeedsWork(dir)
-		c.patched = err == nil && !needs
-		c.rof2 = c.patched || eqclient.IsRoF2(dir)
-		if !c.rof2 {
-			c.problem = "This eqgame.exe is not the Rain of Fear 2 build the server needs."
+		look := l.world().Client.Look(dir)
+		c.valid, c.fits, c.has, c.problem = true, look.Fits, look.Has, look.Problem
+		if c.fits && l.world().Client == eqclient.RoF2 {
+			needs, err := eqclient.ExeNeedsWork(dir)
+			c.patched = err == nil && !needs
 		}
 	}
 	if statErr == nil {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/state"
+	"github.com/Russianranger/multieq_x86/internal/steam"
 )
 
 // ReportOptions choose what a help report holds.
@@ -35,7 +36,7 @@ const (
 // ExportReport saves a ZIP for whoever helps: a summary in plain words, the
 // state without secrets, and the end of the recent logs. Every file in it is
 // cleaned the same way: the world's passwords and keys are replaced, and so
-// is the Windows user name in folder paths. Nothing is sent anywhere.
+// is the user name in folder paths. Nothing is sent anywhere.
 func (l *Launcher) ExportReport(o ReportOptions) (string, error) {
 	if err := os.MkdirAll(l.Paths.Exports(), 0o755); err != nil {
 		return "", err
@@ -112,8 +113,8 @@ func (l *Launcher) reportText(o ReportOptions, logs []string, allLogs int) strin
 	b.WriteString("MultiEQ help report\n\n")
 	line("Created", time.Now().Format("2006-01-02 15:04 MST"))
 	line("MultiEQ", o.Version)
-	line("Windows", runtime.GOOS+"/"+runtime.GOARCH)
-	line("World", s.Profile)
+	line("System", system())
+	line("World", s.World.Name)
 	if s.Pack.Installed != "" {
 		line("Server files", fmt.Sprintf("%s (%s, built %s), complete: %v", s.Pack.Installed, s.Pack.Channel, s.Pack.CreatedAt, s.Pack.Complete))
 	} else {
@@ -138,7 +139,7 @@ func (l *Launcher) reportText(o ReportOptions, logs []string, allLogs int) strin
 		line("Last backup", s.Database.LastBackup.Format("2006-01-02 15:04"))
 	}
 	c := s.Client
-	line("Game folder", fmt.Sprintf("%s (valid: %v, Rain of Fear 2: %v, open: %d)", c.Dir, c.Valid, c.RoF2, c.Running))
+	line("Game folder", fmt.Sprintf("%s (%s, usable: %v, open: %d)", c.Dir, c.Has, c.Fits, c.Running))
 	if c.Problem != "" {
 		line("Game problem", c.Problem)
 	}
@@ -158,8 +159,32 @@ func (l *Launcher) reportText(o ReportOptions, logs []string, allLogs int) strin
 		b.WriteString("  " + n + "\n")
 	}
 	b.WriteString("\nNot in this report: passwords and keys, the world database, backups and game files.\n" +
-		"The Windows user name in folder paths is replaced by <user>.\n")
+		"The user name in folder paths is replaced by <user>.\n")
 	return b.String()
+}
+
+// system names the system in a report: "windows/amd64", or the Linux
+// distribution and its version.
+func system() string {
+	s := runtime.GOOS + "/" + runtime.GOARCH
+	data, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return s
+	}
+	v := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if k, val, ok := strings.Cut(line, "="); ok {
+			v[k] = strings.Trim(val, "\"'")
+		}
+	}
+	name := v["PRETTY_NAME"]
+	if v["VERSION_ID"] != "" && !strings.Contains(name, v["VERSION_ID"]) {
+		name += " " + v["VERSION_ID"]
+	}
+	if steam.Deck() {
+		name += ", Steam Deck"
+	}
+	return s + " (" + name + ")"
 }
 
 func server(v ServerView) string {
@@ -199,8 +224,12 @@ func (l *Launcher) reportStatus() string {
 	return string(data)
 }
 
-// usersPath matches a Windows profile folder; the name after it is personal.
-var usersPath = regexp.MustCompile(`(?i)\b([a-z]:[\\/]+(?:users|documents and settings)[\\/]+)([^\\/\r\n"'*?<>|:]+)`)
+// usersPath matches a Windows profile folder, and homePath one on Linux; the
+// name after it is personal.
+var (
+	usersPath = regexp.MustCompile(`(?i)\b([a-z]:[\\/]+(?:users|documents and settings)[\\/]+)([^\\/\r\n"'*?<>|:]+)`)
+	homePath  = regexp.MustCompile(`(/home/)([^/\s"'*?<>|:]+)`)
+)
 
 // redactor returns the cleaning applied to every file of a report.
 func (l *Launcher) redactor() func(string) string {
@@ -222,10 +251,15 @@ func (l *Launcher) redactor() func(string) string {
 		for _, secret := range secrets {
 			s = strings.ReplaceAll(s, secret, "[redacted]")
 		}
-		if home != "" {
+		switch {
+		case home == "":
+		case runtime.GOOS == "windows":
 			s = replaceFold(s, home, "%USERPROFILE%")
 			s = replaceFold(s, filepath.ToSlash(home), "%USERPROFILE%")
+		default:
+			s = strings.ReplaceAll(s, home, "~")
 		}
+		s = homePath.ReplaceAllString(s, "${1}<user>")
 		return usersPath.ReplaceAllStringFunc(s, func(m string) string {
 			sub := usersPath.FindStringSubmatch(m)
 			switch strings.ToLower(sub[2]) {

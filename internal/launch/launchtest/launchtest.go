@@ -6,6 +6,7 @@ import (
 	"archive/zip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net"
 	"os"
 	"os/exec"
@@ -116,7 +117,6 @@ func MakePack(t *testing.T, fake string, version string, createdAt ...string) st
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
 	exe := func(name string) ZipEntry { return ZipEntry{Name: name, Body: bin, Exec: true} }
 	read := func(p string) []byte {
 		b, err := os.ReadFile(p)
@@ -142,24 +142,39 @@ func MakePack(t *testing.T, fake string, version string, createdAt ...string) st
 			Body: read(filepath.Join(here(), "..", "..", "mariadb", "testdata", "release-peq-head.sql"))}},
 		pack.CompAddonSource: AddonSource(version),
 	}
-	m := &pack.Manifest{Schema: pack.SchemaVersion, Name: "Triptych", Version: version, Channel: "test", CreatedAt: "2026-12-11T00:00:00Z"}
+	m := &pack.Manifest{Name: "Triptych", Version: version, Server: pack.Defaults(pack.Triptych)}
 	if len(createdAt) > 0 {
 		m.CreatedAt = createdAt[0]
 	}
-	m.Server.LoginPort = 5999
-	m.Server.WorldDB = "release_peq"
-	m.Server.ZoneLauncher = "peq"
+	return writePack(t, m, zips)
+}
+
+// writePack writes the components and the manifest of a fake pack for this
+// system into a folder.
+func writePack(t *testing.T, m *pack.Manifest, zips map[string][]ZipEntry) string {
+	t.Helper()
+	dir := t.TempDir()
+	m.Schema, m.Channel, m.Platform = pack.SchemaVersion, "test", runtime.GOOS
+	if m.CreatedAt == "" {
+		m.CreatedAt = "2026-12-11T00:00:00Z"
+	}
 	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompDatabase, pack.CompAddonSource} {
-		file := id + "-" + version + ".zip"
+		if zips[id] == nil {
+			continue
+		}
+		file := id + "-" + m.Version + ".zip"
 		p := filepath.Join(dir, file)
-		WriteZip(t, p, zips[id], "pack "+version) // every pack's zips differ, like real ones
-		data := read(p)
+		WriteZip(t, p, zips[id], "pack "+m.Version) // every pack's zips differ, like real ones
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
 		sum := sha256.Sum256(data)
 		content, err := pack.ContentHash(p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m.Components = append(m.Components, pack.Component{ID: id, File: file, Version: version, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)),
+		m.Components = append(m.Components, pack.Component{ID: id, File: file, Version: m.Version, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)),
 			ContentSHA256: content, Optional: id == pack.CompAddonSource})
 	}
 	data, err := m.Marshal()
@@ -170,6 +185,50 @@ func MakePack(t *testing.T, fake string, version string, createdAt ...string) st
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// MakeTAKPPack writes a complete fake server pack of the TAKP world. updates
+// are its database updates: the name, and the query that says a world has it.
+func MakeTAKPPack(t *testing.T, fake, version string, updates ...[2]string) string {
+	t.Helper()
+	LockPorts(t)
+	bin, err := os.ReadFile(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join(here(), "..", "..", "..", "packaging", "takp", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	exe := func(name string) ZipEntry { return ZipEntry{Name: name, Body: bin, Exec: true} }
+	server := []ZipEntry{exe(eqemu.Exe("world")), exe(eqemu.Exe("loginserver")), exe(eqemu.Exe("ucs")), exe(eqemu.Exe("queryserv")), exe(eqemu.Exe("eqlaunch")),
+		exe(eqemu.Exe("shared_memory")), exe(eqemu.Exe("export_client_files")),
+		{Name: "eqemu_config.json.example", Body: read("eqemu_config.json.example")},
+		{Name: "login.json.example", Body: read("login.json.example")},
+		{Name: "patch_Mac.conf", Body: []byte("OP_x=0x1")}, {Name: "VERSION.txt", Body: []byte(version)}}
+	list := []map[string]string{}
+	for _, u := range updates {
+		body := "-- update " + u[0] + "\nALTER TABLE x ADD y int;\n"
+		if strings.HasPrefix(u[0], "broken") {
+			body += "-- BROKEN\n"
+		}
+		server = append(server, ZipEntry{Name: "updates/" + u[0] + ".sql", Body: []byte(body)})
+		list = append(list, map[string]string{"name": u[0], "file": u[0] + ".sql", "appliedIf": u[1]})
+	}
+	index, _ := json.Marshal(list)
+	server = append(server, ZipEntry{Name: "updates/updates.json", Body: index})
+	return writePack(t, &pack.Manifest{Name: "TAKP", World: pack.TAKP, Version: version, Server: pack.Defaults(pack.TAKP)}, map[string][]ZipEntry{
+		pack.CompMariaDB: {exe("bin/mariadbd"), exe("bin/mariadb"), exe("bin/mariadb-admin"), exe("bin/mariadb-dump"),
+			exe("scripts/mariadb-install-db"), exe("bin/mariadb-upgrade")},
+		pack.CompServer:   server,
+		pack.CompMaps:     {{Name: "maps/qeynos.map", Body: []byte("map")}},
+		pack.CompQuests:   {{Name: "quests/global/global_player.lua", Body: []byte("function event_say() end")}},
+		pack.CompClient:   {{Name: "d3d8.dll", Body: []byte("d3d8")}, {Name: "eqgame.dll", Body: []byte("eqgame")}, {Name: "eqw.dll", Body: []byte("eqw")}},
+		pack.CompDatabase: {{Name: "takp.sql", Body: []byte("-- a world\nCREATE DATABASE `takp`;\nUSE `takp`;\n")}},
+	})
 }
 
 // AddonSource is a small client add-on source tree: a Release|Win32 DLL

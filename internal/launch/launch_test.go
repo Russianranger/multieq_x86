@@ -23,7 +23,7 @@ func newLauncher(t *testing.T, packDir, dataDir string, ui *launchtest.RecUI) *L
 	s.DBPort = launchtest.FreePort(t)
 	s.NoDailyBackup = true
 	l := &Launcher{
-		Profile: "triptych", Paths: Paths{Data: dataDir}, Settings: s,
+		Paths: Paths{Data: dataDir}, Settings: s,
 		Source: &DirSource{Dir: packDir}, UI: ui, ShutdownWait: 15 * time.Second,
 	}
 	// A failed test must not leave stand-in servers holding the ports.

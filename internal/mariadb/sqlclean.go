@@ -60,3 +60,49 @@ func CleanPreamble(r io.Reader, dropped func(string)) io.Reader {
 type errReader struct{ err error }
 
 func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+var (
+	definerLine = regexp.MustCompile(`^(/\*!|(?i:CREATE)\b)`)
+	definer     = regexp.MustCompile("(?i)DEFINER *= *(`[^`]*`|'[^']*') *@ *(`[^`]*`|'[^']*')")
+)
+
+// WithoutDefiners returns a reader that drops who made a trigger, routine or
+// view from a dump, so it belongs to whoever loads the dump. A dump names the
+// database user it was made by (TRASC on Android has one of its own), and
+// where that user does not exist, every change to a table with such a trigger
+// fails.
+func WithoutDefiners(r io.Reader) io.Reader {
+	return &definerReader{br: bufio.NewReaderSize(r, 64<<10), start: true}
+}
+
+type definerReader struct {
+	br    *bufio.Reader
+	out   []byte // what is left of the current piece
+	start bool   // the next piece starts a line
+	err   error
+}
+
+func (d *definerReader) Read(p []byte) (int, error) {
+	for len(d.out) == 0 {
+		if d.err != nil {
+			return 0, d.err
+		}
+		piece, err := d.br.ReadSlice('\n') // a long line comes in pieces
+		if err != nil && err != bufio.ErrBufferFull {
+			d.err = err
+		}
+		if d.start && definerLine.Match(piece) {
+			head := piece[:min(len(piece), 400)]
+			if at := definer.FindIndex(head); at != nil {
+				kept := make([]byte, 0, len(piece))
+				kept = append(kept, piece[:at[0]]...)
+				piece = append(kept, piece[at[1]:]...)
+			}
+		}
+		d.start = err == nil
+		d.out = piece
+	}
+	n := copy(p, d.out)
+	d.out = d.out[n:]
+	return n, nil
+}

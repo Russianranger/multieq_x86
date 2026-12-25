@@ -2,9 +2,12 @@
 // two programs: MultiEQ.exe (the window) and multieqctl (the console version
 // used for testing).
 //
-// Everything lives in one folder, C:\MultiEQ by default:
+// Everything lives in one folder, C:\MultiEQ by default (MultiEQ in the home
+// folder on Linux):
 //
 //	worlds\triptych\   the Triptych world: server, portable MariaDB, backups…
+//	worlds\takp\       the TAKP world, the same way
+//	launcher.json      the world the launcher shows
 //	ui\                the launcher window's browser profile
 //	run\               the running launcher's address (one launcher at a time)
 //
@@ -30,14 +33,13 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/fetch"
 	"github.com/Russianranger/multieq_x86/internal/ghrel"
 	"github.com/Russianranger/multieq_x86/internal/launch"
+	"github.com/Russianranger/multieq_x86/internal/pack"
 	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/selfupdate"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
 const (
-	// World is the only world profile so far: the Triptych (TRASC Custom) server.
-	World = "triptych"
 	// PortableMarker next to MultiEQ.exe turns portable mode on.
 	PortableMarker = "MultiEQ.portable"
 	// PortableFolder is the data folder in portable mode.
@@ -46,8 +48,8 @@ const (
 	LocationFile = "location.json"
 )
 
-// ConfigDir is %LOCALAPPDATA%\MultiEQ on Windows. It only remembers where the
-// data folder is.
+// ConfigDir is %LOCALAPPDATA%\MultiEQ on Windows and ~/.config/MultiEQ on
+// Linux. It only remembers where the data folder is.
 func ConfigDir() (string, error) {
 	if runtime.GOOS == "windows" {
 		if v := os.Getenv("LOCALAPPDATA"); v != "" {
@@ -63,8 +65,15 @@ func ConfigDir() (string, error) {
 
 // DefaultRoot picks the folder for a new install: C:\MultiEQ when it can be
 // created (a short path with no spaces or non-English letters, which the
-// server tools handle best), otherwise the config folder.
+// server tools handle best), otherwise the config folder. On Linux it is
+// MultiEQ in the home folder: a world is something to copy and back up, so it
+// is not hidden.
 func DefaultRoot(configDir string) string {
+	if runtime.GOOS == "linux" {
+		if home, err := os.UserHomeDir(); err == nil && writable(filepath.Join(home, "MultiEQ")) {
+			return filepath.Join(home, "MultiEQ")
+		}
+	}
 	if runtime.GOOS == "windows" {
 		drive := os.Getenv("SystemDrive")
 		if drive == "" {
@@ -103,6 +112,7 @@ func ASCIIPath(p string) bool {
 // Options override where things are kept (tests and multieqctl).
 type Options struct {
 	Root         string // the MultiEQ folder
+	WorldID      string // "triptych" or "takp" (default: the one used last)
 	WorldDir     string // a world folder used directly (multieqctl -data)
 	SettingsPath string // the settings file (multieqctl -settings)
 	ExeDir       string // where MultiEQ.exe is, for portable mode (default: the running program's folder)
@@ -115,6 +125,7 @@ type Install struct {
 	Root     string   // the MultiEQ folder ("" when a world folder was given directly)
 	Portable bool     // kept beside MultiEQ.exe
 	World    string   // the world's folder
+	WorldID  string   // the world
 	Settings string   // the world's settings file
 	Notes    []string // what was done to an older layout, for the log
 }
@@ -124,6 +135,42 @@ func (in *Install) UIProfile() string { return filepath.Join(in.base(), "ui") }
 
 // RunFile holds the running launcher's address.
 func (in *Install) RunFile() string { return filepath.Join(in.base(), "run", "ui.json") }
+
+// ForWorld is the same install with another world.
+func (in *Install) ForWorld(id string) *Install {
+	out := *in
+	out.WorldID = id
+	out.World = filepath.Join(in.Root, "worlds", id)
+	out.Settings = filepath.Join(out.World, "settings.json")
+	out.Notes = nil
+	return &out
+}
+
+// choice is what launcher.json holds: the world the launcher shows.
+type choice struct {
+	World string `json:"world"`
+}
+
+func choiceFile(root string) string { return filepath.Join(root, "launcher.json") }
+
+// lastWorld is the world used last, or the first one.
+func lastWorld(root string) string {
+	var c choice
+	if b, err := os.ReadFile(choiceFile(root)); err == nil && json.Unmarshal(b, &c) == nil {
+		if _, err := launch.FindWorld(c.World); err == nil {
+			return c.World
+		}
+	}
+	return launch.Worlds[0].ID
+}
+
+// Remember makes this world the one the launcher opens with next time.
+func (in *Install) Remember() error {
+	if in.Root == "" || lastWorld(in.Root) == in.WorldID {
+		return nil
+	}
+	return state.SaveJSON(choiceFile(in.Root), choice{World: in.WorldID})
+}
 
 func (in *Install) base() string {
 	if in.Root != "" {
@@ -143,7 +190,14 @@ func Locate(o Options) (*Install, error) {
 		if err != nil {
 			return nil, err
 		}
-		in := &Install{World: world, Settings: filepath.Join(world, "settings.json")}
+		in := &Install{World: realPath(world), WorldID: o.WorldID, Settings: filepath.Join(world, "settings.json")}
+		if in.WorldID == "" {
+			in.WorldID = launch.Worlds[0].ID
+			// A world folder knows which world it is.
+			if s, err := state.ReadSettings(in.Settings); err == nil && s.Profile != "" {
+				in.WorldID = s.Profile
+			}
+		}
 		if o.SettingsPath != "" {
 			in.Settings = o.SettingsPath
 		}
@@ -187,8 +241,19 @@ func Locate(o Options) (*Install, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return nil, fmt.Errorf("could not create %s: %w", root, err)
+	}
+	root = realPath(root)
 	in.Root = root
-	in.World = filepath.Join(root, "worlds", World)
+	in.WorldID = o.WorldID
+	if in.WorldID == "" {
+		in.WorldID = lastWorld(root)
+	}
+	if _, err := launch.FindWorld(in.WorldID); err != nil {
+		return nil, err
+	}
+	in.World = filepath.Join(root, "worlds", in.WorldID)
 	in.Settings = filepath.Join(in.World, "settings.json")
 	if o.SettingsPath != "" {
 		in.Settings = o.SettingsPath
@@ -196,10 +261,12 @@ func Locate(o Options) (*Install, error) {
 	if err := os.MkdirAll(in.World, 0o755); err != nil {
 		return nil, fmt.Errorf("could not create %s: %w", in.World, err)
 	}
-	notes, err := migrateV01(root, in.World, legacy, in.Settings, !in.Portable)
-	in.Notes = notes
-	if err != nil {
-		return nil, err
+	if in.WorldID == launch.Triptych.ID { // the only world MultiEQ 0.1 had
+		notes, err := migrateV01(root, in.World, legacy, in.Settings, !in.Portable)
+		in.Notes = notes
+		if err != nil {
+			return nil, err
+		}
 	}
 	if remember {
 		if err := state.SaveJSON(filepath.Join(cfg, LocationFile), location{Root: root}); err != nil {
@@ -236,7 +303,7 @@ func migrateV01(root, world, legacySettings, settings string, useLegacy bool) ([
 	}
 	if len(moving) > 0 {
 		// A server left running by the old launcher would keep its files locked.
-		names := append([]string{eqemu.Exe("mariadbd"), eqemu.Exe("mysqld")}, eqemu.Programs...)
+		names := append(append([]string(nil), eqemu.DatabasePrograms...), eqemu.Programs...)
 		if killed, _ := procs.KillUnder(root, names); len(killed) > 0 {
 			notes = append(notes, fmt.Sprintf("Closed %d server programs left running by the old launcher.", len(killed)))
 		}
@@ -288,35 +355,75 @@ func renameRetry(from, to string) error {
 	return err
 }
 
+// realPath follows links on Linux: the system reports running programs by
+// their real path (/var/home/… where /home is a link), and the launcher finds
+// its own by comparing the two.
+func realPath(dir string) string {
+	if runtime.GOOS == "windows" {
+		return dir
+	}
+	if p, err := filepath.EvalSymlinks(dir); err == nil {
+		return p
+	}
+	return dir
+}
+
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func isDir(p string) bool { fi, err := os.Stat(p); return err == nil && fi.IsDir() }
 
 // Load finds the folders, reads (or creates) the world's settings and builds
-// the Launcher for the Triptych world.
+// the Launcher for the world.
 func Load(o Options) (*launch.Launcher, *Install, error) {
 	in, err := Locate(o)
 	if err != nil {
 		return nil, in, err
 	}
-	s, _, err := state.LoadSettings(in.Settings, World)
+	l, err := in.Launcher()
+	return l, in, err
+}
+
+// Launcher reads (or creates) the world's settings and builds its launcher.
+func (in *Install) Launcher() (*launch.Launcher, error) {
+	w, err := launch.FindWorld(in.WorldID)
 	if err != nil {
-		return nil, in, err
+		return nil, err
+	}
+	s, _, err := state.LoadSettings(in.Settings, w.ID)
+	if err != nil {
+		return nil, err
 	}
 	if s.DataDir != "" {
-		return nil, in, errors.New("the settings still name an old data folder")
+		return nil, errors.New("the settings still name an old data folder")
+	}
+	if s.Profile != w.ID {
+		return nil, fmt.Errorf("%s holds the world %s, not %s", in.World, s.Profile, w.ID)
 	}
 	return &launch.Launcher{
-		Profile:      World,
+		World:        w,
 		Paths:        launch.Paths{Data: in.World},
 		Settings:     s,
 		SettingsPath: in.Settings,
-		Source:       GitHub(s),
-	}, in, nil
+		Source:       in.source(w, s),
+	}, nil
 }
 
-// GitHub returns the default pack source: the newest server pack published in
-// the settings' release repository.
+// source is where the world's server packs come from: a folder with a pack
+// in it beside the worlds (packs\takp\manifest.json), when there is one, and
+// the releases on GitHub otherwise.
+func (in *Install) source(w *launch.World, s *state.Settings) launch.Source {
+	if in.Root != "" {
+		dir := filepath.Join(in.Root, "packs", w.ID)
+		if exists(filepath.Join(dir, pack.ManifestFile)) {
+			return &launch.DirSource{Dir: dir}
+		}
+	}
+	if w.PackTag() == "" {
+		return launch.NoPacks{World: w.Name}
+	}
+	return GitHub(w, s)
+}
+
 // Updater updates MultiEQ.exe from the launcher releases in the release
 // repository. Only the Windows program can replace itself.
 func Updater(s *state.Settings) *selfupdate.Updater {
@@ -339,10 +446,13 @@ func Updater(s *state.Settings) *selfupdate.Updater {
 	}
 }
 
-func GitHub(s *state.Settings) *launch.GitHubSource {
+// GitHub returns the default pack source: the newest server pack for the world
+// and this system published in the settings' release repository.
+func GitHub(w *launch.World, s *state.Settings) *launch.GitHubSource {
 	httpc := &http.Client{Timeout: 0} // downloads can take a long time; contexts bound them
 	api := &http.Client{Timeout: 30 * time.Second}
 	return &launch.GitHubSource{
+		TagPrefix:         w.PackTag(),
 		Repo:              strings.TrimSpace(s.ReleaseRepo),
 		IncludePrerelease: s.IncludeTestBuilds,
 		Releases:          &ghrel.Client{HTTP: api, UserAgent: buildinfo.UserAgent()},

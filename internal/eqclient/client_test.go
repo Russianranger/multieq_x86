@@ -37,17 +37,35 @@ func fakeClient(t *testing.T) string {
 	return dir
 }
 
-func TestValidateAndFind(t *testing.T) {
+// rof2Client is a folder RoF2.Check accepts.
+func rof2Client(t *testing.T) string {
+	t.Helper()
 	dir := fakeClient(t)
-	if err := Validate(dir); err != nil {
+	exe, err := spellbooktest.SyntheticExe()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Validate(filepath.Dir(dir)); err == nil {
-		t.Fatal("parent folder should not validate")
+	write(t, filepath.Join(dir, ExeName), string(exe))
+	return dir
+}
+
+func TestCheckAndFind(t *testing.T) {
+	dir := rof2Client(t)
+	if err := RoF2.Check(dir); err != nil {
+		t.Fatal(err)
 	}
-	found := FindClients([]string{filepath.Dir(dir)})
-	if len(found) != 1 || found[0] != dir {
-		t.Fatalf("FindClients = %v", found)
+	if err := RoF2.Check(filepath.Dir(dir)); err == nil || !strings.Contains(err.Error(), "has no eqgame.exe") {
+		t.Fatalf("parent folder: %v", err)
+	}
+	found := RoF2.Find([]string{filepath.Dir(dir)})
+	if len(found) != 1 || !SameFolder(found[0].Dir, Real(dir)) || !found[0].Fits || found[0].Has != "Rain of Fear 2" {
+		t.Fatalf("Find = %+v", found)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "uifiles")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RoF2.Check(dir); err == nil || !strings.Contains(err.Error(), "uifiles") {
+		t.Fatalf("a client without its UI files: %v", err)
 	}
 }
 
@@ -71,10 +89,13 @@ func TestOverlayEqhostDataFilesAndRestore(t *testing.T) {
 	if err != nil || n != 3 {
 		t.Fatalf("InstallOverlay = %d, %v", n, err)
 	}
-	if err := WriteEqhost(client, "127.0.0.1", 5999, l); err != nil {
-		t.Fatal(err)
+	if changed, err := RoF2.WriteEqhost(client, "127.0.0.1", 5999, l); err != nil || !changed {
+		t.Fatalf("WriteEqhost = %v, %v", changed, err)
 	}
-	if err := CopyDataFiles(export, client, l); err != nil {
+	if changed, err := RoF2.WriteEqhost(client, "127.0.0.1", 5999, l); err != nil || changed {
+		t.Fatalf("writing the same eqhost.txt again = %v, %v", changed, err)
+	}
+	if err := RoF2.CopyDataFiles(export, client, l); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := SilenceXMLWarning(client, l); err != nil || !changed {
@@ -139,7 +160,7 @@ func TestCopyLoNData(t *testing.T) {
 	if ok, err := CopyLoNData(client, server); !ok || err != nil {
 		t.Fatalf("CopyLoNData = %v, %v", ok, err)
 	}
-	if got := read(t, filepath.Join(server, "lon_data", "decks", "tournament", "README.txt")); got != "r" {
+	if got := read(t, filepath.Join(server, "lon_data", "decks", "tournament", "readme.txt")); got != "r" {
 		t.Fatalf("deck file = %q", got)
 	}
 }

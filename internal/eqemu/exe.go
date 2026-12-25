@@ -9,3 +9,6 @@ func Exe(name string) string {
 	}
 	return name
 }
+
+// DatabasePrograms are the database's own programs that keep running.
+var DatabasePrograms = []string{Exe("mariadbd"), Exe("mysqld")}

@@ -60,7 +60,11 @@ func FolderKey(clientDir string) string {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	return "folder-" + sha256Hex([]byte(strings.ToLower(filepath.Clean(dir))))[:16]
+	dir = filepath.Clean(dir)
+	if foldsCase {
+		dir = strings.ToLower(dir)
+	}
+	return "folder-" + sha256Hex([]byte(dir))[:16]
 }
 
 // FolderLedger opens the ledger of the game folder clientDir under root.
@@ -156,8 +160,11 @@ func (l *Ledger) Touch(clientDir, rel string) error {
 	if _, ok := l.Entries[k]; ok {
 		return nil
 	}
+	src := Path(clientDir, rel)
+	if have, err := filepath.Rel(clientDir, src); err == nil {
+		rel = have // as the folder spells it, so Restore puts it back the same
+	}
 	e := LedgerEntry{Rel: filepath.ToSlash(filepath.Clean(rel))}
-	src := filepath.Join(clientDir, rel)
 	data, err := os.ReadFile(src)
 	switch {
 	case err == nil:
@@ -195,7 +202,7 @@ func (l *Ledger) save() error {
 // Restore undoes every change: originals are copied back and files that did not
 // exist before are deleted. The ledger is emptied afterwards.
 func (l *Ledger) Restore(clientDir string) (restored, removed int, err error) {
-	if l.Dir != "" && !strings.EqualFold(filepath.Clean(l.Dir), filepath.Clean(clientDir)) {
+	if l.Dir != "" && !SameFolder(l.Dir, clientDir) {
 		return 0, 0, fmt.Errorf("the saved original files belong to %s, not %s", l.Dir, clientDir)
 	}
 	keys := make([]string, 0, len(l.Entries))
@@ -205,7 +212,7 @@ func (l *Ledger) Restore(clientDir string) (restored, removed int, err error) {
 	sort.Strings(keys)
 	for _, k := range keys {
 		e := l.Entries[k]
-		target := filepath.Join(clientDir, filepath.FromSlash(e.Rel))
+		target := Path(clientDir, filepath.FromSlash(e.Rel))
 		if e.Existed {
 			if err := copyFile(filepath.Join(l.backupDir, filepath.FromSlash(e.Backup)), target); err != nil {
 				return restored, removed, fmt.Errorf("restoring %s: %w", e.Rel, err)

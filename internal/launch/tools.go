@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/mariadb"
 	"github.com/Russianranger/multieq_x86/internal/rules"
 	"github.com/Russianranger/multieq_x86/internal/state"
+	"github.com/Russianranger/multieq_x86/internal/steam"
 )
 
 // RuleCatalogFile is written into the server pack by packtool from the
@@ -369,10 +371,11 @@ type Character struct {
 func (l *Launcher) Players(ctx context.Context) ([]Account, []Character, error) {
 	var accounts []Account
 	var chars []Character
+	t := l.world().Server.Tables
 	err := l.WithDB(ctx, func(db *mariadb.Instance, name string) error {
 		out, err := db.Query(ctx, fmt.Sprintf(
-			"SELECT a.id,HEX(a.name),a.status,(SELECT COUNT(*) FROM `%[1]s`.character_data c WHERE c.account_id=a.id AND c.deleted_at IS NULL),"+
-				"IF(a.time_creation>0,FROM_UNIXTIME(a.time_creation,'%%Y-%%m-%%d'),'') FROM `%[1]s`.account a ORDER BY a.id LIMIT 500", name))
+			"SELECT a.id,HEX(a.name),a.status,(SELECT COUNT(*) FROM `%[1]s`.character_data c WHERE c.account_id=a.id AND %[2]s),"+
+				"IF(a.time_creation>0,FROM_UNIXTIME(a.time_creation,'%%Y-%%m-%%d'),'') FROM `%[1]s`.account a ORDER BY a.id LIMIT 500", name, t.Living))
 		if err != nil {
 			return err
 		}
@@ -386,8 +389,8 @@ func (l *Launcher) Players(ctx context.Context) ([]Account, []Character, error) 
 		out, err = db.Query(ctx, fmt.Sprintf(
 			"SELECT c.id,HEX(c.name),c.level,c.class,c.race,HEX(COALESCE(z.short_name,c.zone_id)),HEX(COALESCE(a.name,'')),"+
 				"IF(c.last_login>0,FROM_UNIXTIME(c.last_login,'%%Y-%%m-%%d %%H:%%i'),'') FROM `%[1]s`.character_data c "+
-				"LEFT JOIN `%[1]s`.account a ON a.id=c.account_id LEFT JOIN `%[1]s`.zone z ON z.zoneidnumber=c.zone_id AND z.version=0 "+
-				"WHERE c.deleted_at IS NULL ORDER BY c.last_login DESC LIMIT 500", name))
+				"LEFT JOIN `%[1]s`.account a ON a.id=c.account_id LEFT JOIN `%[1]s`.zone z ON %[2]s "+
+				"WHERE %[3]s ORDER BY c.last_login DESC LIMIT 500", name, t.Zone, t.Living))
 		if err != nil {
 			return err
 		}
@@ -554,7 +557,10 @@ func (l *Launcher) CloseLeftovers(ctx context.Context) error {
 func (l *Launcher) CopyCardData(ctx context.Context) error {
 	return l.needStopped(ctx, "Copying the card game data", func(context.Context) error {
 		dir := l.Settings.ClientDir
-		if err := eqclient.Validate(dir); err != nil {
+		if l.world().Client != eqclient.RoF2 {
+			return errors.New("this world's client has no card game")
+		}
+		if err := eqclient.RoF2.Check(dir); err != nil {
 			return err
 		}
 		copied, err := eqclient.CopyLoNData(dir, l.Paths.Server())
@@ -586,6 +592,9 @@ func (l *Launcher) nektulosBackup() string { return filepath.Join(l.Paths.Backup
 
 // NektulosState reports whether the legacy Nektulos maps are available and applied.
 func (l *Launcher) NektulosState() (available, applied bool) {
+	if l.world() != Triptych {
+		return false, false
+	}
 	for _, p := range nektulos {
 		if fi, err := os.Stat(filepath.Join(l.Paths.Server(), p[0])); err != nil || fi.Size() == 0 {
 			return false, false
@@ -670,6 +679,7 @@ type SettingsUpdate struct {
 	KeepBackups       *int    `json:"keepBackups"`
 	AutoUpdate        *bool   `json:"autoUpdate"`
 	AllowNewAccounts  *bool   `json:"allowNewAccounts"`
+	Proton            *string `json:"proton"` // Linux: "" is the newest one
 }
 
 // UpdateSettings checks and saves a settings change.
@@ -727,6 +737,12 @@ func (l *Launcher) UpdateSettings(u SettingsUpdate) error {
 			next.RulesPendingRestart = true // the login server reads it when it starts
 		}
 		next.AllowNewAccounts = *u.AllowNewAccounts
+	}
+	if u.Proton != nil {
+		if *u.Proton != "" && !slices.ContainsFunc(l.Protons(), func(t steam.Tool) bool { return t.ID == *u.Proton }) {
+			return errors.New("that Proton version is not installed")
+		}
+		next.Proton = *u.Proton
 	}
 	l.mu.Lock()
 	*l.Settings = next

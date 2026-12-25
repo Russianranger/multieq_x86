@@ -46,8 +46,11 @@ type Settings struct {
 	NoAutoUpdate bool `json:"noAutoUpdate,omitempty"`
 	// AllowNewAccounts lets the login server create an account for any new
 	// name. Without it, only the world's first account is created that way.
-	AllowNewAccounts    bool `json:"allowNewAccounts,omitempty"`
-	RulesPendingRestart bool `json:"rulesPendingRestart"`
+	AllowNewAccounts bool `json:"allowNewAccounts,omitempty"`
+	// Proton is the Proton version the game runs with on Linux, by the name of
+	// its folder; empty means the newest one Steam has.
+	Proton              string `json:"proton,omitempty"`
+	RulesPendingRestart bool   `json:"rulesPendingRestart"`
 	// Revision is the SettingsRevision the file has been brought up to; 0 in
 	// files from MultiEQ 0.3.0 and older.
 	Revision int `json:"revision,omitempty"`
@@ -113,6 +116,8 @@ type ClientState struct {
 	EqhostTarget    string `json:"eqhostTarget"`
 	LoNDataCopied   bool   `json:"lonDataCopied"`
 	XMLWarningFixed bool   `json:"xmlWarningFixed"`
+	// DisplaySet is set once the screen size was chosen for this folder.
+	DisplaySet bool `json:"displaySet,omitempty"`
 }
 
 // NewSettings returns defaults with fresh secrets.

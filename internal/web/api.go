@@ -40,7 +40,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/log", s.recentLog)
 	mux.HandleFunc("POST /api/cancel", func(w http.ResponseWriter, r *http.Request) {
-		if s.L.Critical() {
+		if s.L().Critical() {
 			writeError(w, http.StatusConflict, errors.New("this step cannot be interrupted safely; it will finish shortly"))
 			return
 		}
@@ -72,47 +72,47 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return func(ctx context.Context, _ []byte) (string, error) { return msg, f(ctx) }
 	}
 	task("/api/play", "Play", func(ctx context.Context, _ []byte) (string, error) {
-		if s.L.ClientDir() == "" {
+		if s.L().ClientDir() == "" {
 			return "", errors.New("choose your EverQuest game folder first (Settings → Client)")
 		}
-		if err := s.L.Play(ctx); err != nil {
+		if err := s.L().Play(ctx); err != nil {
 			return "", err
 		}
-		return "EverQuest is opening. " + s.L.LoginAdvice(), nil
+		return "EverQuest is opening. " + s.L().LoginAdvice(), nil
 	})
-	task("/api/server/start", "Start server", none(s.L.StartServer, "The server is running."))
+	task("/api/server/start", "Start server", none(s.L().StartServer, "The server is running."))
 	// Stop, restart and update refuse while EverQuest is open unless the
 	// window asked the player first and sends force.
 	task("/api/server/stop", "Stop server", func(ctx context.Context, body []byte) (string, error) {
-		rep, err := s.L.Stop(ctx, forced(body))
+		rep, err := s.L().Stop(ctx, forced(body))
 		return stopped(rep, err, "The server and its database are stopped.")
 	})
 	task("/api/server/restart", "Restart server", func(ctx context.Context, body []byte) (string, error) {
-		rep, err := s.L.Restart(ctx, forced(body))
+		rep, err := s.L().Restart(ctx, forced(body))
 		return stopped(rep, err, "The server restarted.")
 	})
-	task("/api/client/start", "Start the game", none(s.L.StartClient, "EverQuest is starting."))
-	task("/api/client/prepare", "Prepare the game folder", none(s.L.PrepareClient, "The game folder is ready."))
+	task("/api/client/start", "Start the game", none(s.L().StartClient, "EverQuest is starting."))
+	task("/api/client/prepare", "Prepare the game folder", none(s.L().PrepareClient, "The game folder is ready."))
 	task("/api/client/restore", "Restore the game files", func(context.Context, []byte) (string, error) {
-		return s.L.RestoreClient()
+		return s.L().RestoreClient()
 	})
-	task("/api/client/carddata", "Copy card data", none(s.L.CopyCardData, "The Legends of Norrath card data was copied to the server."))
+	task("/api/client/carddata", "Copy card data", none(s.L().CopyCardData, "The Legends of Norrath card data was copied to the server."))
 	task("/api/update/install", "Install the update", func(ctx context.Context, body []byte) (string, error) {
-		return "The newest server files are installed.", s.L.InstallUpdate(ctx, forced(body))
+		return "The newest server files are installed.", s.L().InstallUpdate(ctx, forced(body))
 	})
-	task("/api/world/new", "Start a new world", none(s.L.StartNewWorld, "The next start loads a new starter world."))
+	task("/api/world/new", "Start a new world", none(s.L().StartNewWorld, "The next start loads a new starter world."))
 	task("/api/pack/install", "Install the server files", func(ctx context.Context, body []byte) (string, error) {
 		var req struct{ Full bool }
 		json.Unmarshal(body, &req)
 		if req.Full {
-			return "Every server file was downloaded and replaced.", s.L.InstallPack(ctx, true)
+			return "Every server file was downloaded and replaced.", s.L().InstallPack(ctx, true)
 		}
-		return "The server files are installed.", s.L.InstallPack(ctx, false)
+		return "The server files are installed.", s.L().InstallPack(ctx, false)
 	})
-	task("/api/db/open", "Open the database", none(s.L.OpenDatabase, "The database is running for maintenance; it stops by itself when it is not used."))
-	task("/api/db/close", "Stop the database", none(s.L.CloseDatabase, "The database is stopped."))
+	task("/api/db/open", "Open the database", none(s.L().OpenDatabase, "The database is running for maintenance; it stops by itself when it is not used."))
+	task("/api/db/close", "Stop the database", none(s.L().CloseDatabase, "The database is stopped."))
 	task("/api/backups/now", "Back up now", func(ctx context.Context, _ []byte) (string, error) {
-		name, err := s.L.BackupNow(ctx)
+		name, err := s.L().BackupNow(ctx)
 		return "Saved " + name + ".", err
 	})
 	task("/api/backups/restore", "Restore a backup", func(ctx context.Context, body []byte) (string, error) {
@@ -120,7 +120,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if err := json.Unmarshal(body, &req); err != nil {
 			return "", err
 		}
-		return "Restored " + req.Name + ". Start the server to use it.", s.L.RestoreBackup(ctx, req.Name)
+		return "Restored " + req.Name + ". Start the server to use it.", s.L().RestoreBackup(ctx, req.Name)
 	})
 	task("/api/db/import", "Import a database", func(ctx context.Context, body []byte) (string, error) {
 		var req struct {
@@ -130,11 +130,11 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if err := json.Unmarshal(body, &req); err != nil {
 			return "", err
 		}
-		return "Imported. Start the server to use it.", s.L.ImportDatabaseFile(ctx, req.Path, req.Replace)
+		return "Imported. Start the server to use it.", s.L().ImportDatabaseFile(ctx, req.Path, req.Replace)
 	})
-	task("/api/repair/shared-memory", "Rebuild shared memory", none(s.L.RebuildSharedMemory, "Shared memory was rebuilt."))
-	task("/api/repair/migrations", "Run database updates", none(s.L.RerunDatabaseUpdates, "The database updates ran."))
-	task("/api/repair/leftovers", "Close leftover programs", none(s.L.CloseLeftovers, "Leftover server programs were closed."))
+	task("/api/repair/shared-memory", "Rebuild shared memory", none(s.L().RebuildSharedMemory, "Shared memory was rebuilt."))
+	task("/api/repair/migrations", "Run database updates", none(s.L().RerunDatabaseUpdates, "The database updates ran."))
+	task("/api/repair/leftovers", "Close leftover programs", none(s.L().CloseLeftovers, "Leftover server programs were closed."))
 	task("/api/repair/nektulos", "Nektulos map fix", func(ctx context.Context, body []byte) (string, error) {
 		var req struct{ Apply bool }
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -144,10 +144,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if req.Apply {
 			msg = "The Nektulos map fix is applied; it takes effect when the zone next starts."
 		}
-		return msg, s.L.NektulosFix(ctx, req.Apply)
+		return msg, s.L().NektulosFix(ctx, req.Apply)
 	})
 
-	task("/api/addon/fetch", "Get the add-on source", none(s.L.FetchAddonSource, "The client add-on source is ready; choose your switches and build."))
+	task("/api/addon/fetch", "Get the add-on source", none(s.L().FetchAddonSource, "The client add-on source is ready; choose your switches and build."))
 	task("/api/addon/build", "Build the client add-on", func(ctx context.Context, body []byte) (string, error) {
 		var req struct {
 			AcceptLicense bool `json:"acceptLicense"`
@@ -157,39 +157,91 @@ func (s *Server) routes(mux *http.ServeMux) {
 				return "", err
 			}
 		}
-		b, err := s.L.BuildAddon(ctx, req.AcceptLicense)
+		b, err := s.L().BuildAddon(ctx, req.AcceptLicense)
 		if err != nil {
 			return "", err
 		}
 		msg := fmt.Sprintf("Built dinput8.dll with %s changed", plural(len(b.Changed), "switch", "switches"))
-		if s.L.AddonView().Installed {
+		if s.L().AddonView().Installed {
 			return msg + " and put it in the game folder.", nil
 		}
 		return msg + ". It goes into the game folder at the next Play.", nil
 	})
-	task("/api/addon/server", "Use the server's add-on", none(s.L.UseServerAddon, "The game folder has the server's client add-on again."))
+	task("/api/addon/server", "Use the server's add-on", none(s.L().UseServerAddon, "The game folder has the server's client add-on again."))
 	task("/api/app/update", "Update MultiEQ", func(ctx context.Context, _ []byte) (string, error) { return s.updateApp(ctx) })
 
 	// Quick calls answer directly.
 	mux.HandleFunc("POST /api/client/stop", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]int{"closed": s.L.StopClient()})
+		writeJSON(w, http.StatusOK, map[string]int{"closed": s.L().StopClient()})
 	})
 	mux.HandleFunc("POST /api/client/focus", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]bool{"focused": s.L.FocusGame()})
+		writeJSON(w, http.StatusOK, map[string]bool{"focused": s.L().FocusGame()})
 	})
 	mux.HandleFunc("GET /api/client/candidates", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"folders": nonNil(s.L.FindClientFolders())})
+		writeJSON(w, http.StatusOK, map[string]any{"folders": nonNil(s.L().FindClientFolders())})
 	})
+	// The system's own folder dialog, where there is one: it opens on top in
+	// Game Mode, where the window's browser may not be there.
+	mux.HandleFunc("POST /api/client/pick", func(w http.ResponseWriter, r *http.Request) {
+		if s.PickFolder == nil {
+			writeError(w, http.StatusNotImplemented, errors.New("this system has no folder dialog; type the folder or browse to it"))
+			return
+		}
+		start := s.L().ClientDir()
+		dir, err := s.PickFolder(r.Context(), "Choose the folder with eqgame.exe ("+s.L().Snapshot().World.ClientName+")", start)
+		reply(w, map[string]string{"dir": dir}, err)
+	})
+	mux.HandleFunc("GET /api/worlds", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"worlds": s.worlds()})
+	})
+	mux.HandleFunc("POST /api/world/select", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ ID string }
+		if !readJSON(w, r, &req) {
+			return
+		}
+		err := s.SwitchWorld(r.Context(), req.ID)
+		s.markDirty()
+		reply(w, map[string]bool{"ok": true}, err)
+	})
+	mux.HandleFunc("GET /api/proton", func(w http.ResponseWriter, r *http.Request) {
+		type tool struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		var list []tool
+		for _, t := range s.L().Protons() {
+			list = append(list, tool{t.ID, t.Name})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"versions": nonNil(list)})
+	})
+	// The account to sign in with, for a world that does not make one at the
+	// first login (TAKP).
+	mux.HandleFunc("POST /api/players/login", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name     string `json:"name"`
+			Password string `json:"password"`
+			Reset    bool   `json:"reset"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		err := s.L().SaveLogin(ctx, req.Name, req.Password, req.Reset)
+		s.markDirty()
+		reply(w, map[string]bool{"ok": true}, err)
+	})
+	s.runnerRoutes(mux)
 	mux.HandleFunc("POST /api/client/folder", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Dir string }
 		if !readJSON(w, r, &req) {
 			return
 		}
-		if s.L.GamesRunning() > 0 {
+		if s.L().GamesRunning() > 0 {
 			writeError(w, http.StatusConflict, errors.New("close EverQuest before changing the game folder"))
 			return
 		}
-		if err := s.L.SetClientDir(strings.TrimSpace(req.Dir)); err != nil {
+		if err := s.L().SetClientDir(strings.TrimSpace(req.Dir)); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -204,18 +256,18 @@ func (s *Server) routes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, s.CheckAppUpdate(r.Context()))
 	})
 	mux.HandleFunc("POST /api/update/check", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.L.CheckForUpdate(r.Context()))
+		writeJSON(w, http.StatusOK, s.L().CheckForUpdate(r.Context()))
 	})
 	mux.HandleFunc("GET /api/backups", func(w http.ResponseWriter, r *http.Request) {
-		list, err := s.L.Backups()
-		reply(w, map[string]any{"backups": nonNil(list), "folder": s.L.Paths.Backups()}, err)
+		list, err := s.L().Backups()
+		reply(w, map[string]any{"backups": nonNil(list), "folder": s.L().Paths.Backups()}, err)
 	})
 	mux.HandleFunc("POST /api/backups/delete", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Name string }
 		if !readJSON(w, r, &req) {
 			return
 		}
-		err := s.L.DeleteBackup(r.Context(), req.Name)
+		err := s.L().DeleteBackup(r.Context(), req.Name)
 		s.markDirty()
 		if errors.Is(err, launch.ErrBusy) {
 			writeError(w, http.StatusConflict, errors.New("a task is running; delete the backup when it has finished"))
@@ -231,7 +283,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 		defer cancel()
-		info, err := s.L.InspectBackup(ctx, req.Name)
+		info, err := s.L().InspectBackup(ctx, req.Name)
 		reply(w, info, err)
 	})
 	mux.HandleFunc("POST /api/db/inspect", func(w http.ResponseWriter, r *http.Request) {
@@ -241,7 +293,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 		defer cancel()
-		info, err := s.L.InspectDatabaseFile(ctx, req.Path)
+		info, err := s.L().InspectDatabaseFile(ctx, req.Path)
 		reply(w, info, err)
 	})
 	mux.HandleFunc("POST /api/ui/prefs", func(w http.ResponseWriter, r *http.Request) {
@@ -249,7 +301,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if !readJSON(w, r, &req) {
 			return
 		}
-		err := s.L.SetUIPrefs(req)
+		err := s.L().SetUIPrefs(req)
 		s.markDirty()
 		reply(w, map[string]bool{"ok": true}, err)
 	})
@@ -263,7 +315,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) {
 		set, _ := strconv.Atoi(r.URL.Query().Get("set"))
-		v, err := s.L.Rules(r.Context(), set)
+		v, err := s.L().Rules(r.Context(), set)
 		reply(w, v, err)
 	})
 	mux.HandleFunc("POST /api/rules", func(w http.ResponseWriter, r *http.Request) {
@@ -274,8 +326,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if !readJSON(w, r, &req) {
 			return
 		}
-		n, err := s.L.SaveRules(r.Context(), req.Set, req.Values)
-		reply(w, map[string]any{"saved": n, "pendingRestart": s.L.ServersRunning()}, err)
+		n, err := s.L().SaveRules(r.Context(), req.Set, req.Values)
+		reply(w, map[string]any{"saved": n, "pendingRestart": s.L().ServersRunning()}, err)
 	})
 	mux.HandleFunc("POST /api/sql", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -285,20 +337,20 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if !readJSON(w, r, &req) {
 			return
 		}
-		res, err := s.L.RunSQL(r.Context(), req.Query, req.Write)
+		res, err := s.L().RunSQL(r.Context(), req.Query, req.Write)
 		reply(w, res, err)
 	})
 	mux.HandleFunc("GET /api/tables", func(w http.ResponseWriter, r *http.Request) {
-		t, err := s.L.Tables(r.Context())
+		t, err := s.L().Tables(r.Context())
 		reply(w, map[string]any{"tables": nonNil(t)}, err)
 	})
 	mux.HandleFunc("GET /api/tables/rows", func(w http.ResponseWriter, r *http.Request) {
 		off, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-		res, err := s.L.TableRows(r.Context(), r.URL.Query().Get("table"), off)
+		res, err := s.L().TableRows(r.Context(), r.URL.Query().Get("table"), off)
 		reply(w, res, err)
 	})
 	mux.HandleFunc("GET /api/players", func(w http.ResponseWriter, r *http.Request) {
-		a, c, err := s.L.Players(r.Context())
+		a, c, err := s.L().Players(r.Context())
 		reply(w, map[string]any{"accounts": nonNil(a), "characters": nonNil(c)}, err)
 	})
 	mux.HandleFunc("POST /api/players/status", func(w http.ResponseWriter, r *http.Request) {
@@ -309,10 +361,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if !readJSON(w, r, &req) {
 			return
 		}
-		reply(w, map[string]bool{"ok": true}, s.L.SetAccountStatus(r.Context(), req.ID, req.Status))
+		reply(w, map[string]bool{"ok": true}, s.L().SetAccountStatus(r.Context(), req.ID, req.Status))
 	})
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
-		list, err := s.L.LogFiles()
+		list, err := s.L().LogFiles()
 		reply(w, map[string]any{"files": nonNil(list)}, err)
 	})
 	mux.HandleFunc("GET /api/logs/view", func(w http.ResponseWriter, r *http.Request) {
@@ -320,13 +372,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if max <= 0 || max > 4<<20 {
 			max = 256 << 10
 		}
-		text, err := s.L.LogTail(r.URL.Query().Get("name"), max)
+		text, err := s.L().LogTail(r.URL.Query().Get("name"), max)
 		reply(w, map[string]string{"text": text}, err)
 	})
 	mux.HandleFunc("POST /api/logs/export", func(w http.ResponseWriter, r *http.Request) {
-		path, err := s.L.ExportLogs(s.Info.Version)
+		path, err := s.L().ExportLogs(s.Info.Version)
 		if err == nil && s.Open != nil {
-			_ = s.Open(s.L.Paths.Exports())
+			_ = s.Open(s.L().Paths.Exports())
 		}
 		reply(w, map[string]string{"path": path}, err)
 	})
@@ -341,14 +393,14 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if len(req.Problem) > 2000 {
 			req.Problem = req.Problem[:2000]
 		}
-		path, err := s.L.ExportReport(launch.ReportOptions{Version: s.Info.Version, Problem: req.Problem})
+		path, err := s.L().ExportReport(launch.ReportOptions{Version: s.Info.Version, Problem: req.Problem})
 		reply(w, map[string]string{"path": path, "name": filepath.Base(path)}, err)
 	})
 	// Find my character: the last known list, or read now when asked.
 	mux.HandleFunc("POST /api/players/lookup", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
-		sum, err := s.L.LookUpPlayers(ctx)
+		sum, err := s.L().LookUpPlayers(ctx)
 		s.markDirty()
 		reply(w, sum, err)
 	})
@@ -362,7 +414,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if req.Days < 1 {
 			req.Days = 14
 		}
-		n, err := s.L.CleanLogs(time.Duration(req.Days) * 24 * time.Hour)
+		n, err := s.L().CleanLogs(time.Duration(req.Days) * 24 * time.Hour)
 		reply(w, map[string]int{"removed": n}, err)
 	})
 	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
@@ -370,12 +422,12 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if !readJSON(w, r, &req) {
 			return
 		}
-		err := s.L.UpdateSettings(req)
+		err := s.L().UpdateSettings(req)
 		s.markDirty()
 		reply(w, map[string]bool{"ok": true}, err)
 	})
 	mux.HandleFunc("GET /api/addon", func(w http.ResponseWriter, r *http.Request) {
-		v := s.L.AddonView()
+		v := s.L().AddonView()
 		if v.Options == nil {
 			v.Options = []launch.AddonOption{}
 		}
@@ -384,7 +436,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/addon/license", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		lic, err := s.L.AddonLicense(ctx)
+		lic, err := s.L().AddonLicense(ctx)
 		if err == nil {
 			if u, perr := url.Parse(lic); perr != nil || u.Scheme != "https" || u.Host == "" {
 				err = errors.New("Microsoft's channel file gave an unexpected license address")
@@ -399,7 +451,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if !readJSON(w, r, &req) {
 			return
 		}
-		err := s.L.SetAddonOptions(req.Values)
+		err := s.L().SetAddonOptions(req.Values)
 		s.markDirty()
 		reply(w, map[string]bool{"ok": true}, err)
 	})
@@ -410,7 +462,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if !readJSON(w, r, &req) {
 			return
 		}
-		err := s.L.SetAddonSource(req.Dir)
+		err := s.L().SetAddonSource(req.Dir)
 		s.markDirty()
 		reply(w, map[string]bool{"ok": true}, err)
 	})
@@ -422,9 +474,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if !readJSON(w, r, &req) {
 			return
 		}
-		p := s.L.Paths
+		p := s.L().Paths
 		dirs := map[string]string{"world": p.Data, "backups": p.Backups(), "logs": p.Logs(), "exports": p.Exports(),
-			"server": p.Server(), "client": s.L.ClientDir()}
+			"server": p.Server(), "client": s.L().ClientDir()}
 		dir, ok := dirs[req.What]
 		if !ok || dir == "" {
 			writeError(w, http.StatusBadRequest, errors.New("unknown folder"))

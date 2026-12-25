@@ -38,7 +38,7 @@ func TestUIDemo(t *testing.T) {
 	if os.Getenv("MULTIEQ_UI_DEMO_CLIENT") != "" {
 		st.ClientDir = client
 	}
-	l := &launch.Launcher{Profile: "triptych", Paths: launch.Paths{Data: data}, Settings: st,
+	l := &launch.Launcher{Paths: launch.Paths{Data: data}, Settings: st,
 		Source: &launch.DirSource{Dir: launchtest.MakePack(t, fake, "server-20261215-9-8dd1cd0")}, ShutdownWait: 15 * time.Second,
 		ClientSearchRoots: []string{filepath.Dir(client)}}
 	l.GameCommand = func(dir string) (string, []string) {

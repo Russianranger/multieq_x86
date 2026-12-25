@@ -30,12 +30,14 @@ type fsPlace struct {
 }
 
 type fsListing struct {
-	Path      string    `json:"path"`
-	Parent    string    `json:"parent"`
-	Game      bool      `json:"game"`
-	Entries   []fsEntry `json:"entries"`
-	Places    []fsPlace `json:"places"`
-	Truncated bool      `json:"truncated"`
+	Path   string `json:"path"`
+	Parent string `json:"parent"`
+	Game   bool   `json:"game"`
+	// Found describes the EverQuest in the folder, when there is one.
+	Found     *eqclient.Found `json:"found,omitempty"`
+	Entries   []fsEntry       `json:"entries"`
+	Places    []fsPlace       `json:"places"`
+	Truncated bool            `json:"truncated"`
 }
 
 // fileKinds are the files the database import accepts.
@@ -51,10 +53,10 @@ func (s *Server) places() []fsPlace {
 			}
 		}
 	}
-	if dir := s.L.ClientDir(); dir != "" {
+	if dir := s.L().ClientDir(); dir != "" {
 		out = append(out, fsPlace{Name: "Game folder", Path: dir})
 	}
-	out = append(out, fsPlace{Name: "Backups", Path: s.L.Paths.Backups()})
+	out = append(out, fsPlace{Name: "Backups", Path: s.L().Paths.Backups()})
 	for _, d := range procs.Drives() {
 		name := d
 		if runtime.GOOS == "windows" {
@@ -79,7 +81,11 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 	}
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter a full path such as C:\\EverQuest."})
+		example := "C:\\EverQuest"
+		if runtime.GOOS != "windows" {
+			example = "/home/deck/Games/EverQuest"
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter a full path such as " + example + "."})
 		return
 	}
 	entries, err := os.ReadDir(path)
@@ -91,7 +97,10 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 	if parent := filepath.Dir(path); parent != path {
 		res.Parent = parent
 	}
-	res.Game = eqclient.Validate(path) == nil
+	if eqclient.Has(path, eqclient.ExeName) {
+		f := s.L().CheckClientFolder(path)
+		res.Game, res.Found = f.Fits, &f
+	}
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "$") || name == "System Volume Information" {
@@ -113,8 +122,7 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 		}
 		fe := fsEntry{Name: name, Path: full, Dir: isDir}
 		if isDir {
-			_, err := os.Stat(filepath.Join(full, eqclient.ExeName))
-			fe.Game = err == nil
+			fe.Game = eqclient.Has(full, eqclient.ExeName)
 		} else if fi, err := e.Info(); err == nil {
 			fe.Size = fi.Size()
 		}

@@ -9,8 +9,8 @@
 //	packtool not-older -release-repo Russianranger/multieq_x86 -source-repo Russianranger/Triptych-Triumvirate -source-commit <sha>
 //
 // Component files are recognised by name: server-*.zip, maps-*.zip,
-// quests-*.zip, client-*.zip, perl-*.zip, mariadb-*.zip, symbols-*.zip and
-// release-peq*.zip (the world database).
+// quests-*.zip, client-*.zip, perl-*.zip, mariadb-*.zip, symbols-*.zip, and
+// release-peq*.zip or database-*.zip (the world database).
 package main
 
 import (
@@ -45,7 +45,7 @@ func componentFor(name string) (string, bool) {
 	if strings.HasPrefix(lower, "release-peq") {
 		return pack.CompDatabase, true
 	}
-	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompSymbols, pack.CompAddonSource} {
+	for _, id := range []string{pack.CompServer, pack.CompMaps, pack.CompQuests, pack.CompClient, pack.CompPerl, pack.CompMariaDB, pack.CompDatabase, pack.CompSymbols, pack.CompAddonSource} {
 		if strings.HasPrefix(lower, id+"-") {
 			return id, true
 		}
@@ -67,19 +67,22 @@ func sha256File(path string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
+// target is the world and the system a pack is for.
+type target struct{ world, platform string }
+
 // buildManifest scans dir and returns the manifest for its component files.
-func buildManifest(dir, version, channel, name string, src pack.Source, versions map[string]string, now time.Time) (*pack.Manifest, error) {
+func buildManifest(dir, version, channel, name string, to target, src pack.Source, versions map[string]string, now time.Time) (*pack.Manifest, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	m := &pack.Manifest{
 		Schema: pack.SchemaVersion, Name: name, Version: version, Channel: channel,
-		CreatedAt: now.UTC().Format(time.RFC3339), Source: src,
+		CreatedAt: now.UTC().Format(time.RFC3339), Source: src, Server: pack.Defaults(to.world),
 	}
-	m.Server.LoginPort = 5999
-	m.Server.WorldDB = "release_peq"
-	m.Server.ZoneLauncher = "peq"
+	if to != (target{pack.Triptych, pack.Windows}) { // what a pack is for when it does not say
+		m.World, m.Platform = to.world, to.platform
+	}
 	seen := map[string]string{}
 	for _, e := range entries {
 		if e.IsDir() {
@@ -327,6 +330,8 @@ func main() {
 	version := fs.String("version", "", "pack version (the release tag)")
 	channel := fs.String("channel", "test", "test or stable")
 	name := fs.String("name", "Triptych Triumvirate", "display name")
+	world := fs.String("world", pack.Triptych, "the world the pack is for: triptych or takp (manifest)")
+	platform := fs.String("platform", pack.Windows, "the system the pack is for: windows or linux (manifest)")
 	srcRepo := fs.String("source-repo", "", "Triptych repository the server was built from")
 	srcRef := fs.String("source-ref", "", "branch or tag that was built")
 	srcCommit := fs.String("source-commit", "", "commit that was built")
@@ -353,7 +358,7 @@ func main() {
 			}
 			versions[k] = v
 		}
-		m, err := buildManifest(*dir, *version, *channel, *name,
+		m, err := buildManifest(*dir, *version, *channel, *name, target{*world, *platform},
 			pack.Source{Repo: *srcRepo, Ref: *srcRef, Commit: *srcCommit}, versions, time.Now())
 		if err != nil {
 			fail(err)

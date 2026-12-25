@@ -45,7 +45,7 @@ func TestBuildManifestAndVerify(t *testing.T) {
 		}
 		writeTestZip(t, filepath.Join(dir, f), "data of "+f)
 	}
-	m, err := buildManifest(dir, "server-20261211-1-abc1234", "test", "Triptych",
+	m, err := buildManifest(dir, "server-20261211-1-abc1234", "test", "Triptych", target{pack.Triptych, pack.Windows},
 		pack.Source{Repo: "r/x", Ref: "main", Commit: "abc"},
 		map[string]string{"perl": "5.24.4.1", "mariadb": "12.3.3", "database": "release-2026-12-01"}, time.Unix(0, 0))
 	if err != nil {
@@ -78,12 +78,12 @@ func TestBuildManifestAndVerify(t *testing.T) {
 	}
 
 	os.Remove(filepath.Join(dir, "perl-5.24.4.1.zip"))
-	if _, err := buildManifest(dir, "v", "test", "T", pack.Source{}, nil, time.Now()); err == nil {
+	if _, err := buildManifest(dir, "v", "test", "T", target{pack.Triptych, pack.Windows}, pack.Source{}, nil, time.Now()); err == nil {
 		t.Fatal("missing required component not reported")
 	}
 	writeTestZip(t, filepath.Join(dir, "perl-a.zip"), "a")
 	writeTestZip(t, filepath.Join(dir, "perl-b.zip"), "b")
-	if _, err := buildManifest(dir, "v", "test", "T", pack.Source{}, nil, time.Now()); err == nil {
+	if _, err := buildManifest(dir, "v", "test", "T", target{pack.Triptych, pack.Windows}, pack.Source{}, nil, time.Now()); err == nil {
 		t.Fatal("duplicate component not reported")
 	}
 }

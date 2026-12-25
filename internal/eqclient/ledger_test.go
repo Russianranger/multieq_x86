@@ -20,14 +20,14 @@ func TestEachFolderHasItsOwnOriginals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := WriteEqhost(dir, "127.0.0.1", 5999, l); err != nil {
+		if _, err := RoF2.WriteEqhost(dir, "127.0.0.1", 5999, l); err != nil {
 			t.Fatal(err)
 		}
 		if err := InstallFile(dir, "dinput8.dll", writeTemp(t, "dll"), l); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if FolderKey(a) == FolderKey(b) || FolderKey(a) != FolderKey(strings.ToUpper(a)) {
+	if FolderKey(a) == FolderKey(b) || (FolderKey(a) == FolderKey(strings.ToUpper(a))) != foldsCase {
 		t.Fatal("folder keys")
 	}
 	if got := ChangedFolders(root, a); len(got) != 1 || got[0].Dir != b || got[0].Files != 2 {

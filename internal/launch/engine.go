@@ -29,8 +29,8 @@ type UI interface {
 	// done < 0 hides the bar.
 	Progress(done, total int64)
 	Log(line string)
-	// PickClientFolder asks where the game is. found lists folders that look
-	// like a RoF2 client (possibly none). It returns "" when cancelled.
+	// PickClientFolder asks where the game is. found lists folders the world
+	// can use (possibly none). It returns "" when cancelled.
 	PickClientFolder(found []string) string
 }
 
@@ -61,12 +61,9 @@ const (
 	DBMaintenance = "maintenance"
 )
 
-// ZoneLauncher is the eqlaunch name whose zone count the launcher manages.
-const ZoneLauncher = "trasc"
-
 // Launcher runs one world.
 type Launcher struct {
-	Profile      string
+	World        *World // nil means Triptych
 	Paths        Paths
 	Settings     *state.Settings
 	SettingsPath string // defaults to Paths.SettingsFile()
@@ -77,6 +74,10 @@ type Launcher struct {
 	ClientSearchRoots []string
 	// GameCommand overrides how the game is started (tests).
 	GameCommand func(clientDir string) (program string, args []string)
+	// PackSystem overrides the system server packs must be for (tests).
+	PackSystem string
+	// Home overrides the user's home folder, where Steam is looked for (tests).
+	Home string
 	// MaintenanceIdle is how long the database stays up after a task while the
 	// server is stopped (default 2 minutes).
 	MaintenanceIdle time.Duration
@@ -119,6 +120,7 @@ type Launcher struct {
 	dbIdleAt    time.Time
 	services    []*procs.Proc
 	games       []*procs.Proc
+	openGame    OpenGame // who starts the game; nil: this process
 	logFile     *os.File
 	onChange    func()
 	clientInfo  clientCheck
@@ -377,11 +379,12 @@ func (l *Launcher) recoverDBPassword() {
 	}
 }
 
+// worldDB names the world's database.
 func (l *Launcher) worldDB() string {
 	if l.manifest != nil && l.manifest.Server.WorldDB != "" {
 		return l.manifest.Server.WorldDB
 	}
-	return "release_peq"
+	return l.world().Server.WorldDB
 }
 
 // ServerState returns the server's state.
@@ -465,7 +468,7 @@ func (l *Launcher) Launch(ctx context.Context, opts Options) error {
 			return l.startServer(ctx)
 		})
 	}
-	return l.Do(ctx, "Starting Triptych", func(ctx context.Context) error {
+	return l.Do(ctx, "Starting "+l.world().Name, func(ctx context.Context) error {
 		l.opts = opts
 		return l.play(ctx)
 	})

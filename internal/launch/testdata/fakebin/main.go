@@ -55,6 +55,9 @@ func main() {
 	case "mariadb-upgrade":
 	case "world":
 		if len(args) > 0 && args[0] == "database:updates" {
+			if isTAKP() {
+				fail("TAKP's world has no database:updates")
+			}
 			if os.Getenv("FORCE_INTERACTIVE") != "1" {
 				fail("FORCE_INTERACTIVE not set")
 			}
@@ -127,7 +130,11 @@ func main() {
 	case "ucs", "queryserv", "eqlaunch":
 		time.Sleep(time.Hour)
 	case "eqgame":
-		if len(args) != 1 || args[0] != "patchme" {
+		if os.Getenv("FAKE_GAME") == "takp" {
+			if len(args) != 0 {
+				fail("TAKP's game takes no arguments")
+			}
+		} else if len(args) != 1 || args[0] != "patchme" {
 			fail("game started without patchme")
 		}
 		data, err := os.ReadFile("eqhost.txt")
@@ -153,6 +160,17 @@ func client(args []string) {
 	}
 	in, _ := io.ReadAll(os.Stdin)
 	sql := string(in)
+	takp := strings.Contains(sql, "`takp`") || strings.Contains(sql, "'takp'") || flagOr(args, "--database") == "takp"
+	if takp {
+		// The rest answers for one database.
+		sql = strings.ReplaceAll(sql, "`takp`", "`release_peq`")
+		sql = strings.ReplaceAll(sql, "SCHEMA_NAME='takp'", "SCHEMA_NAME='release_peq'")
+		if takpClient(sql, st) {
+			b, _ := json.Marshal(st)
+			must(os.WriteFile(stateFile, b, 0o644))
+			return
+		}
+	}
 	if strings.Contains(sql, "-- FAIL HERE") {
 		fail("ERROR 1062 (23000) at line 70: Duplicate entry '5' for key 'PRIMARY'")
 	}
@@ -200,9 +218,9 @@ func client(args []string) {
 		// The character summary: with the login server's account names, or
 		// (when that join fails) world's account names.
 		login := "oaktrail"
-		if strings.Contains(sql, "login_accounts la") {
+		if strings.Contains(sql, "login_accounts l ON") {
 			if os.Getenv("FAKE_NO_LOGIN_JOIN") != "" {
-				fail("ERROR 1054 (42S22): Unknown column 'la.source_loginserver' in 'on clause'")
+				fail("ERROR 1054 (42S22): Unknown column 'l.source_loginserver' in 'on clause'")
 			}
 		} else {
 			login = "oaktrail-world"
@@ -227,8 +245,8 @@ func client(args []string) {
 	case strings.Contains(sql, "INSERT INTO `release_peq`.rule_values"):
 		st["rules_restored"] = true
 	case strings.Contains(sql, "INSERT INTO `release_peq`.launcher"):
-		if !strings.Contains(sql, "'trasc'") {
-			fail("zone launcher row is not 'trasc'")
+		if want := map[bool]string{false: "'trasc'", true: "'takp'"}[takp]; !strings.Contains(sql, want) {
+			fail("zone launcher row is not " + want)
 		}
 		st["launcher_set"] = true
 	case strings.Contains(sql, "SELECT 1"):
@@ -238,18 +256,104 @@ func client(args []string) {
 	must(os.WriteFile(stateFile, b, 0o644))
 }
 
+// takpClient answers what the launcher only asks of a TAKP world. It keeps the
+// database updates it was given ("update …"), the ones recorded as applied
+// ("applied …") and the accounts ("login …").
+func takpClient(sql string, st map[string]bool) bool {
+	between := func(a, b string) string {
+		_, rest, _ := strings.Cut(sql, a)
+		v, _, _ := strings.Cut(rest, b)
+		return v
+	}
+	count := func(prefix string) int {
+		n := 0
+		for k := range st {
+			if strings.HasPrefix(k, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	switch {
+	case strings.HasPrefix(sql, "-- update "):
+		name, _, _ := strings.Cut(strings.TrimPrefix(sql, "-- update "), "\n")
+		if strings.Contains(sql, "BROKEN") {
+			fail("ERROR 1060 (42S21) at line 2: Duplicate column name 'x'")
+		}
+		if st["update "+name] {
+			fail("the update " + name + " ran twice")
+		}
+		st["update "+name] = true
+	case strings.Contains(sql, "CREATE TABLE IF NOT EXISTS `release_peq`.multieq_updates"):
+	case strings.Contains(sql, "SELECT name FROM `release_peq`.multieq_updates"):
+		for k := range st {
+			if n, ok := strings.CutPrefix(k, "applied "); ok {
+				fmt.Println(n)
+			}
+		}
+	case strings.Contains(sql, "INTO `release_peq`.multieq_updates"):
+		st["applied "+between("VALUES ('", "'")] = true
+	case strings.Contains(sql, "from_android"):
+		fmt.Println("1")
+	case strings.Contains(sql, "no_such_table"):
+		fail("ERROR 1146 (42S02): Table 'takp.no_such_table' doesn't exist")
+	case strings.Contains(sql, "SELECT COUNT(*) FROM `release_peq`.tblLoginServerAccounts WHERE AccountName="):
+		fmt.Println(map[bool]string{false: "0", true: "1"}[st["login "+between("0x", " ")]])
+	case strings.Contains(sql, "INSERT INTO `release_peq`.tblLoginServerAccounts"):
+		if !strings.Contains(sql, "ForumName") {
+			fail("ERROR 1364 (HY000): Field 'ForumName' doesn't have a default value")
+		}
+		st["login "+between("0x", " ")] = true
+	case strings.Contains(sql, "UPDATE `release_peq`.tblLoginServerAccounts SET AccountPassword="):
+		st["new password "+between("AccountName=CONVERT(0x", " ")] = true
+	case strings.Contains(sql, "SELECT COUNT(*) FROM `release_peq`.tblLoginServerAccounts"):
+		fmt.Println(count("login "))
+	case strings.Contains(sql, "HEX(COALESCE(NULLIF(z.long_name"):
+		if !strings.Contains(sql, "c.is_deleted=0") || strings.Contains(sql, "z.version") {
+			fail("ERROR 1054 (42S22): Unknown column in 'where clause'")
+		}
+		if count("login ") > 0 {
+			fmt.Printf("%X\t9\t2\t%X\t%X\t1765900000\n", "Fippy", "Qeynos Hills", "rowan")
+		}
+	case strings.Contains(sql, "deleted_at"), strings.Contains(sql, ".login_accounts"):
+		fail("ERROR 1146 (42S02): that is how Triptych stores it")
+	default:
+		return false
+	}
+	return true
+}
+
+// isTAKP reports whether the config beside the program is a TAKP world's.
+func isTAKP() bool {
+	b, _ := os.ReadFile("eqemu_config.json")
+	return strings.Contains(string(b), `"shortname": "TAKP"`)
+}
+
+func flagOr(args []string, name string) string {
+	for _, a := range args {
+		if v, ok := strings.CutPrefix(a, name+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
 // dump writes what mariadb-dump would: the whole world (with --databases),
 // or some of its tables. The world has 60 tables, 2 accounts and 3
 // characters; FAKE_DUMP_FAIL makes it fail halfway.
 func dump(args []string) {
 	fmt.Println("-- fake dump")
+	db := "release_peq"
+	if args[len(args)-1] == "takp" {
+		db = "takp"
+	}
 	if !strings.Contains(strings.Join(args, " "), "--databases") {
 		fmt.Println("CREATE TABLE `rule_values` (`ruleset_id` int);")
 		fmt.Println("INSERT INTO `rule_values` VALUES (1),(2);")
 		return
 	}
-	fmt.Println("CREATE DATABASE /*!32312 IF NOT EXISTS*/ `release_peq`;")
-	fmt.Println("USE `release_peq`;")
+	fmt.Println("CREATE DATABASE /*!32312 IF NOT EXISTS*/ `" + db + "`;")
+	fmt.Println("USE `" + db + "`;")
 	fmt.Println("CREATE TABLE `account` (`id` int);")
 	fmt.Println("INSERT INTO `account` VALUES (1,'dad'),(2,'kid');")
 	if os.Getenv("FAKE_DUMP_FAIL") != "" {

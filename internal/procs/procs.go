@@ -92,6 +92,20 @@ func Start(spec Spec) (*Proc, error) {
 		}
 	}
 
+	if spec.Visible && spec.LogPath != "" {
+		// The program gets the file itself, not a pipe: it outlives the
+		// launcher.
+		if err := os.MkdirAll(filepath.Dir(spec.LogPath), 0o755); err != nil {
+			return nil, err
+		}
+		f, err := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return nil, err
+		}
+		p.log = f
+		cmd.Stdout, cmd.Stderr = f, f
+	}
+
 	started, err := startCmd(cmd, spec.Visible)
 	if err != nil {
 		if p.log != nil {

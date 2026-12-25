@@ -43,7 +43,7 @@ func newTestServer(t *testing.T, l *launch.Launcher) (*Server, *httptest.Server)
 func plainLauncher(t *testing.T) *launch.Launcher {
 	dir := t.TempDir()
 	st := state.NewSettings("triptych")
-	return &launch.Launcher{Profile: "triptych", Paths: launch.Paths{Data: dir}, Settings: st, Source: &launch.DirSource{Dir: t.TempDir()}}
+	return &launch.Launcher{Paths: launch.Paths{Data: dir}, Settings: st, Source: &launch.DirSource{Dir: t.TempDir()}}
 }
 
 func call(t *testing.T, ts *httptest.Server, s *Server, method, path string, body any, out any) int {
@@ -222,7 +222,11 @@ func TestFolderBrowserMarksGameFolders(t *testing.T) {
 	root := t.TempDir()
 	game := filepath.Join(root, "EverQuest RoF2")
 	os.MkdirAll(filepath.Join(game, "uifiles"), 0o755)
-	os.WriteFile(filepath.Join(game, "eqgame.exe"), []byte("x"), 0o644)
+	exe, err := spellbooktest.SyntheticExe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(game, "eqgame.exe"), exe, 0o644)
 	os.MkdirAll(filepath.Join(root, "Other"), 0o755)
 	os.WriteFile(filepath.Join(root, "notes.txt"), nil, 0o644)
 	os.WriteFile(filepath.Join(root, "world.sql.gz"), []byte("abc"), 0o644)
@@ -238,8 +242,14 @@ func TestFolderBrowserMarksGameFolders(t *testing.T) {
 		t.Fatalf("files: %+v", res.Entries)
 	}
 	call(t, ts, s, "GET", "/api/fs?path="+url.QueryEscape(game), nil, &res)
-	if !res.Game || res.Parent != root {
+	if !res.Game || res.Parent != root || res.Found == nil || res.Found.Has != "Rain of Fear 2" {
 		t.Fatalf("game folder: %+v", res)
+	}
+	// Another version is marked too, and says why it cannot be used.
+	os.WriteFile(filepath.Join(game, "eqgame.exe"), []byte("x"), 0o644)
+	call(t, ts, s, "GET", "/api/fs?path="+url.QueryEscape(game), nil, &res)
+	if res.Game || res.Found == nil || res.Found.Problem == "" {
+		t.Fatalf("another version: %+v, %+v", res, res.Found)
 	}
 	call(t, ts, s, "GET", "/api/fs", nil, &res)
 	if len(res.Places) == 0 || len(res.Entries) == 0 {
@@ -258,7 +268,7 @@ func TestServerLifecycleThroughTheAPI(t *testing.T) {
 	st := state.NewSettings("triptych")
 	st.DBPort = launchtest.FreePort(t)
 	st.NoDailyBackup = true
-	l := &launch.Launcher{Profile: "triptych", Paths: launch.Paths{Data: data}, Settings: st,
+	l := &launch.Launcher{Paths: launch.Paths{Data: data}, Settings: st,
 		Source: &launch.DirSource{Dir: launchtest.MakePack(t, fake, "v1")}, ShutdownWait: 15 * time.Second, MaintenanceIdle: time.Minute}
 	s, ts := newTestServer(t, l)
 
@@ -384,7 +394,7 @@ func TestPageMatchesScript(t *testing.T) {
 func TestAddonThroughTheAPI(t *testing.T) {
 	fake := launchtest.BuildFake(t)
 	st := state.NewSettings("triptych")
-	l := &launch.Launcher{Profile: "triptych", Paths: launch.Paths{Data: t.TempDir()}, Settings: st,
+	l := &launch.Launcher{Paths: launch.Paths{Data: t.TempDir()}, Settings: st,
 		Source: &launch.DirSource{Dir: launchtest.MakePack(t, fake, "v1")}}
 	s, ts := newTestServer(t, l)
 	wait := func(what string) State {

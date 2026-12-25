@@ -18,9 +18,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/launch"
@@ -46,14 +48,22 @@ type Info struct {
 	Root     string `json:"root"`
 	World    string `json:"world"`
 	Portable bool   `json:"portable"`
+	System   string `json:"system"` // "windows" or "linux"
+	Deck     bool   `json:"deck"`   // a Steam Deck
+	// Picker is set when the system's own folder dialog can be shown.
+	Picker bool `json:"picker"`
 }
 
 // Server is the launcher window's back end. It is the launcher's UI: progress,
 // log lines and task results are pushed to the window as server-sent events.
 type Server struct {
-	L     *launch.Launcher
 	Info  Info
 	Token string
+	// Load builds the launcher of another world, for the world switch; nil
+	// when there is only this one.
+	Load func(world string) (*launch.Launcher, Info, error)
+	// PickFolder shows the system's folder dialog; nil when there is none.
+	PickFolder func(ctx context.Context, title, start string) (string, error)
 	// Open shows a folder in Explorer; nil means it is not available.
 	Open func(path string) error
 	// SelfTest receives the window's report in MultiEQ.exe -selftest.
@@ -64,6 +74,7 @@ type Server struct {
 	// launcher has exited.
 	Relaunch func(exe string) error
 
+	l      atomic.Pointer[launch.Launcher] // the world shown; see SwitchWorld
 	assets fs.FS
 	files  http.Handler
 	port   int
@@ -87,11 +98,16 @@ type Server struct {
 	taskRunning bool
 	// resultAcked is the last result a window has shown.
 	resultAcked int64
+	runner      *client          // the program Steam runs, which opens the game (see runner.go)
+	starts      map[string]start // games it was asked to open, by ID
 }
 
 type client struct {
 	ch chan []byte
 }
+
+// L is the launcher of the world the window shows.
+func (s *Server) L() *launch.Launcher { return s.l.Load() }
 
 type logLine struct {
 	Seq  int64     `json:"seq"`
@@ -136,12 +152,80 @@ func NewToken() string {
 
 // New creates the server and makes it the launcher's UI.
 func New(l *launch.Launcher, info Info, token string) *Server {
-	s := &Server{L: l, Info: info, Token: token, assets: Assets(), clients: map[*client]struct{}{}, quit: make(chan struct{})}
+	s := &Server{Info: info, Token: token, assets: Assets(), clients: map[*client]struct{}{}, starts: map[string]start{}, quit: make(chan struct{})}
+	if s.Info.System == "" {
+		s.Info.System = runtime.GOOS
+	}
 	s.files = typed(http.FileServer(http.FS(s.assets)))
-	l.UI = s
-	l.OnChange(s.markDirty)
+	s.adopt(l)
 	go s.pump()
 	return s
+}
+
+// adopt makes l the launcher the window shows.
+func (s *Server) adopt(l *launch.Launcher) {
+	l.UI = s
+	l.OnChange(s.markDirty)
+	s.l.Store(l)
+}
+
+// WorldChoice is one entry of the world switch.
+type WorldChoice struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Selected bool   `json:"selected"`
+	// Available is false for a world that has no server for this system yet.
+	Available bool `json:"available"`
+}
+
+func (s *Server) worlds() []WorldChoice {
+	now := s.L().Snapshot().World.ID
+	var out []WorldChoice
+	for _, w := range launch.Worlds {
+		out = append(out, WorldChoice{ID: w.ID, Name: w.Name, Selected: w.ID == now, Available: w.ID == now || (s.Load != nil && w.PackTag() != "")})
+	}
+	return out
+}
+
+// SwitchWorld shows another world. The worlds share the ports of their
+// servers, so the current one has to be stopped first.
+func (s *Server) SwitchWorld(ctx context.Context, id string) error {
+	if _, err := launch.FindWorld(id); err != nil {
+		return err
+	}
+	if s.L().Snapshot().World.ID == id {
+		return nil
+	}
+	if s.Load == nil {
+		return errors.New("this launcher was opened for one world")
+	}
+	if !s.reserveTask() {
+		return launch.ErrBusy
+	}
+	defer s.releaseTask()
+	old := s.L()
+	if old.GamesRunning() > 0 {
+		return errors.New("close EverQuest before changing the world")
+	}
+	if old.ServersRunning() {
+		return errors.New("stop the server before changing the world: both worlds use the same ports")
+	}
+	l, info, err := s.Load(id)
+	if err != nil {
+		return err
+	}
+	old.StopServers(ctx) // a database that is open for an editor
+	info.System, info.Deck, info.Picker = s.Info.System, s.Info.Deck, s.Info.Picker
+	s.adopt(l)
+	old.OnChange(nil)
+	old.Close()
+	s.mu.Lock()
+	s.Info = info
+	s.result = nil
+	s.dirty = true
+	s.mu.Unlock()
+	go l.CheckForUpdate(context.Background())
+	return nil
 }
 
 // contentTypes are set by the launcher itself: on Windows the registry decides
@@ -387,6 +471,7 @@ func errorText(err error) string {
 // State is what the window draws.
 type State struct {
 	Info     Info            `json:"info"`
+	Worlds   []WorldChoice   `json:"worlds"`
 	Snapshot launch.Snapshot `json:"snapshot"`
 	Activity activity        `json:"activity"`
 	Result   *Result         `json:"result,omitempty"`
@@ -400,19 +485,20 @@ type State struct {
 }
 
 func (s *Server) state() State {
-	snap := s.L.Snapshot()
+	snap := s.L().Snapshot()
 	act := s.activityView()
 	app := selfupdate.Info{Current: s.Info.Version}
 	if s.Updater != nil {
 		app = s.Updater.Last()
 		app.Supported = app.Supported && s.Relaunch != nil
 	}
-	prefs := s.L.UIPrefs()
+	prefs := s.L().UIPrefs()
+	worlds := s.worlds()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snap.Busy = act.Busy || s.taskRunning
 	act.Busy = snap.Busy
-	return State{Info: s.Info, Snapshot: snap, Activity: act, Result: s.result, LogSeq: s.logSeq, Now: time.Now(), App: app,
+	return State{Info: s.Info, Worlds: worlds, Snapshot: snap, Activity: act, Result: s.result, LogSeq: s.logSeq, Now: time.Now(), App: app,
 		Prefs: prefs, ResultAcked: s.resultAcked}
 }
 
@@ -442,7 +528,7 @@ func (s *Server) updateApp(ctx context.Context) (string, error) {
 	if u == nil || u.Exe == "" || s.Relaunch == nil {
 		return "", errors.New("this copy of MultiEQ cannot update itself; download the new version from GitHub")
 	}
-	if s.L.GamesRunning() > 0 {
+	if s.L().GamesRunning() > 0 {
 		return "", errors.New("close EverQuest first: MultiEQ restarts to finish the update")
 	}
 	info := s.CheckAppUpdate(ctx)
@@ -452,21 +538,21 @@ func (s *Server) updateApp(ctx context.Context) (string, error) {
 	if !info.Newer {
 		return fmt.Sprintf("MultiEQ %s is the newest version.", info.Current), nil
 	}
-	err := s.L.Do(ctx, "Updating MultiEQ", func(ctx context.Context) error {
-		s.L.Status(fmt.Sprintf("Downloading MultiEQ %s", info.Available))
-		path, err := u.Prepare(ctx, s.L.Progress)
+	err := s.L().Do(ctx, "Updating MultiEQ", func(ctx context.Context) error {
+		s.L().Status(fmt.Sprintf("Downloading MultiEQ %s", info.Available))
+		path, err := u.Prepare(ctx, s.L().Progress)
 		if err != nil {
 			return err
 		}
-		if s.L.GamesRunning() > 0 {
+		if s.L().GamesRunning() > 0 {
 			os.Remove(path)
 			return errors.New("close EverQuest first: MultiEQ restarts to finish the update")
 		}
-		if s.L.ServersRunning() {
-			s.L.Logf("Stopping the server for the update.")
-			s.L.StopServers(ctx)
+		if s.L().ServersRunning() {
+			s.L().Logf("Stopping the server for the update.")
+			s.L().StopServers(ctx)
 		}
-		s.L.Status("Replacing MultiEQ.exe")
+		s.L().Status("Replacing MultiEQ.exe")
 		undo, err := u.Swap(path)
 		if err != nil {
 			return err
@@ -477,7 +563,7 @@ func (s *Server) updateApp(ctx context.Context) (string, error) {
 			}
 			return fmt.Errorf("the new MultiEQ could not be started (%v); the old one was put back", err)
 		}
-		s.L.Logf("Updated MultiEQ from %s to %s; the new version is starting.", info.Current, info.Available)
+		s.L().Logf("Updated MultiEQ from %s to %s; the new version is starting.", info.Current, info.Available)
 		return nil
 	})
 	if err != nil {
@@ -493,7 +579,7 @@ func (s *Server) updateApp(ctx context.Context) (string, error) {
 // activityView is the running task as the window shows it. Cancel is offered
 // only outside steps that must not be interrupted.
 func (s *Server) activityView() activity {
-	critical := s.L.Critical()
+	critical := s.L().Critical()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a := s.act
@@ -575,6 +661,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "closing", http.StatusServiceUnavailable)
 		return
 	}
+	if r.URL.Query().Get("runner") != "" {
+		s.setRunner(c)
+	}
 	s.clients[c] = struct{}{}
 	s.lastSeen = time.Time{}
 	s.ever = true
@@ -585,6 +674,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			delete(s.clients, c)
 			s.noteEmpty()
 		}
+		s.dropRunner(c)
 		s.mu.Unlock()
 	}()
 	h := w.Header()
@@ -631,7 +721,7 @@ func (s *Server) CancelTask() bool {
 
 // Busy reports whether a task is running.
 func (s *Server) Busy() bool {
-	lb := s.L.Busy()
+	lb := s.L().Busy()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.act.Busy || s.taskRunning || lb
@@ -640,7 +730,7 @@ func (s *Server) Busy() bool {
 // reserveTask claims the single task slot, so two quick clicks start one
 // task: the second is refused before any work begins.
 func (s *Server) reserveTask() bool {
-	lb := s.L.Busy()
+	lb := s.L().Busy()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.taskRunning || s.act.Busy || lb {

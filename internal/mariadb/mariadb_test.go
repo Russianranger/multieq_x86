@@ -54,6 +54,24 @@ func TestCleanPreambleLeavesNormalDumpAlone(t *testing.T) {
 	}
 }
 
+func TestWithoutDefiners(t *testing.T) {
+	long := "INSERT INTO `t` VALUES ('" + strings.Repeat("DEFINER=`a`@`b` ", 9000) + "');\n" // longer than the buffer
+	in := "/*!50003 CREATE*/ /*!50017 DEFINER=`trasc`@`127.0.0.1`*/ /*!50003 TRIGGER x AFTER INSERT ON character_data FOR EACH ROW\n" +
+		"CREATE DEFINER=`root`@`%` PROCEDURE `p`()\n" +
+		"/*!50013 DEFINER=`x y`@`localhost` SQL SECURITY DEFINER */\n" +
+		"create definer='a'@'b' FUNCTION f()\n" + long +
+		"SELECT 'DEFINER=`a`@`b`';\n-- DEFINER=`a`@`b`"
+	want := "/*!50003 CREATE*/ /*!50017 */ /*!50003 TRIGGER x AFTER INSERT ON character_data FOR EACH ROW\n" +
+		"CREATE  PROCEDURE `p`()\n" +
+		"/*!50013  SQL SECURITY DEFINER */\n" +
+		"create  FUNCTION f()\n" + long +
+		"SELECT 'DEFINER=`a`@`b`';\n-- DEFINER=`a`@`b`"
+	got, err := io.ReadAll(WithoutDefiners(strings.NewReader(in)))
+	if err != nil || string(got) != want {
+		t.Fatalf("%v\ngot  %.300q\nwant %.300q", err, got, want)
+	}
+}
+
 // fakeBin writes shell scripts standing in for the MariaDB tools.
 func fakeBin(t *testing.T) (*Instance, string) {
 	t.Helper()

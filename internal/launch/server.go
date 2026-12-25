@@ -132,7 +132,7 @@ func (l *Launcher) Restart(ctx context.Context, force bool) (StopReport, error) 
 // Play does whatever is needed to be in the game: set up, start the server,
 // prepare the game folder and open EverQuest.
 func (l *Launcher) Play(ctx context.Context) error {
-	return l.Do(ctx, "Starting Triptych", l.play)
+	return l.Do(ctx, "Starting "+l.world().Name, l.play)
 }
 
 func (l *Launcher) play(ctx context.Context) error {
@@ -260,7 +260,7 @@ func (l *Launcher) setZoneWorkers(ctx context.Context) error {
 	}
 	_, err := l.dbInstance().Query(ctx, fmt.Sprintf(
 		"INSERT INTO `%s`.launcher (name,dynamics) VALUES ('%s',%d) ON DUPLICATE KEY UPDATE dynamics=VALUES(dynamics)",
-		l.worldDB(), ZoneLauncher, n))
+		l.worldDB(), l.world().Server.ZoneLauncher, n))
 	if err != nil {
 		return fmt.Errorf("could not set the zone count: %w", err)
 	}
@@ -278,7 +278,7 @@ func (l *Launcher) saveManifest(m *pack.Manifest) error {
 // stopStrays ends server programs left from an earlier session (only ones that
 // run from this world's folder).
 func (l *Launcher) stopStrays() {
-	names := append([]string{eqemu.Exe("mariadbd"), eqemu.Exe("mysqld")}, eqemu.Programs...)
+	names := append(append([]string(nil), eqemu.DatabasePrograms...), eqemu.Programs...)
 	killed, err := procs.KillUnder(l.Paths.Data, names, l.ownPIDs()...)
 	for _, k := range killed {
 		l.logf("Closed a leftover %s (process %d).", k.Name, k.PID)
@@ -314,6 +314,7 @@ func (l *Launcher) ownPIDs() []int {
 
 func (l *Launcher) configInput(m *pack.Manifest) eqemu.ConfigInput {
 	return eqemu.ConfigInput{
+		Server:        l.world().Server,
 		WorldKey:      l.Settings.Secrets.WorldKey,
 		WorldAddress:  l.Settings.WorldAddress,
 		LoginAccount:  "login",
@@ -388,16 +389,33 @@ func (l *Launcher) runTool(ctx context.Context, step eqemu.Step, onLine func(str
 func (l *Launcher) runDatabaseUpdates(ctx context.Context) (bool, error) {
 	ctx, done := l.uninterrupted(ctx)
 	defer done()
+	if !l.world().Server.Migrates {
+		// Most starts have nothing to do; the rules are only saved and put
+		// back around an update.
+		pending, err := l.pendingUpdates(ctx)
+		if err != nil {
+			return false, fmt.Errorf("could not check the game database for updates: %w", err)
+		}
+		if len(pending) == 0 {
+			return false, nil
+		}
+	}
 	journal, err := l.snapshotRules(ctx)
 	if err != nil {
 		return false, err
 	}
 	var applied atomic.Bool
-	err = l.runTool(ctx, eqemu.MigrateStep(), func(s string) {
-		if strings.Contains(s, "Running database migrations") {
-			applied.Store(true)
-		}
-	})
+	if l.world().Server.Migrates {
+		err = l.runTool(ctx, eqemu.MigrateStep(), func(s string) {
+			if strings.Contains(s, "Running database migrations") {
+				applied.Store(true)
+			}
+		})
+	} else {
+		var n int
+		n, err = l.applyUpdates(ctx)
+		applied.Store(n > 0)
+	}
 	if rerr := l.restoreRules(ctx, journal); rerr != nil {
 		return false, rerr
 	}
@@ -465,7 +483,7 @@ func (l *Launcher) startServices(ctx context.Context, m *pack.Manifest) error {
 	env := l.serverEnv()
 	l.booting.Store(true)
 	defer l.booting.Store(false)
-	for _, step := range eqemu.Services(ZoneLauncher) {
+	for _, step := range eqemu.Services(l.world().Server.ZoneLauncher) {
 		l.status(step.Name)
 		l.progress(0, 0)
 		logPath := filepath.Join(l.Paths.Logs(), step.LogName)
@@ -530,10 +548,10 @@ func (l *Launcher) watchServices() {
 func (l *Launcher) StopServers(ctx context.Context) { l.stopServer(ctx) }
 
 // stopServer shuts the server down the way the Android launcher does: zones
-// get time to save their state before anything is forced. On Windows the
-// signal for that comes from world: its console (127.0.0.1:9002, admin for
-// local connections) runs "worldshutdown now", which tells every zone to save
-// and exit. eqlaunch is closed first so it does not restart them.
+// get time to save their state before anything is forced. The signal for that
+// comes from world: its console (127.0.0.1:9002, admin for local connections)
+// runs "worldshutdown now", which tells every zone to save and exit. eqlaunch
+// is closed first so it does not restart them.
 func (l *Launcher) stopServer(ctx context.Context) StopReport {
 	ctx, done := l.uninterrupted(ctx)
 	defer done()
@@ -584,7 +602,7 @@ func (l *Launcher) stopServer(ctx context.Context) StopReport {
 	// Zones are started by eqlaunch, so they are not in svcs.
 	procs.KillUnder(l.Paths.Server(), []string{eqemu.Exe("zone")})
 	for i := len(svcs) - 1; i >= 0; i-- {
-		svcs[i].Kill()
+		svcs[i].Stop(5 * time.Second)
 	}
 	procs.KillUnder(l.Paths.Server(), eqemu.Programs)
 	rep.Forced = len(svcs) > 0 && !rep.Clean
@@ -630,7 +648,7 @@ func (l *Launcher) waitZonesSaved(ctx context.Context, world *procs.Proc, wait t
 		zones, _ := procs.List([]string{eqemu.Exe("zone")})
 		left := 0
 		for _, z := range zones {
-			if strings.HasPrefix(strings.ToLower(z.Path), strings.ToLower(l.Paths.Server())) {
+			if within(z.Path, l.Paths.Server()) {
 				left++
 			}
 		}

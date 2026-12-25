@@ -6,7 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Russianranger/multieq_x86/internal/launch"
 )
+
+// World is the one a new install starts with.
+const World = "triptych"
 
 func write(t *testing.T, path, body string) {
 	t.Helper()
@@ -39,7 +44,7 @@ func TestFreshInstallUsesTheDefaultRootAndRemembersIt(t *testing.T) {
 	if in.World != want || l.Paths.Data != want || in.Portable {
 		t.Fatalf("world = %s (portable %v), want %s", in.World, in.Portable, want)
 	}
-	if l.Profile != World || l.Settings.Profile != World || l.Settings.DBPort != 13306 {
+	if l.World != launch.Triptych || l.Settings.Profile != World || l.Settings.DBPort != 13306 {
 		t.Fatalf("settings: %+v", l.Settings)
 	}
 	if _, err := os.Stat(filepath.Join(want, "settings.json")); err != nil {

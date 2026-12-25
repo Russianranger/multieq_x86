@@ -1,8 +1,13 @@
-// Package eqclient prepares a RoF2 EverQuest client folder for the Triptych
-// server: the 1440-slot spellbook patch on eqgame.exe, the dinput8.dll and UI
-// overlay, the four client data files exported from the server database,
-// eqhost.txt and the Legends of Norrath card data. Every file it changes is first
-// copied into a backup folder, recorded in a ledger, and can be restored.
+// Package eqclient recognises EverQuest client folders and prepares them for
+// a world's server.
+//
+// A RoF2 client (Triptych) gets the 1440-slot spellbook patch on eqgame.exe,
+// the dinput8.dll and UI overlay, the four client data files exported from the
+// server database, eqhost.txt and the Legends of Norrath card data. A TAKP
+// client gets its three DLLs, two data files and an eqhost.txt of its own kind.
+//
+// Every file that is changed is first copied into a backup folder, recorded in
+// a ledger, and can be restored.
 package eqclient
 
 import (
@@ -18,65 +23,27 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
-// ExeName is the RoF2 game executable.
+// ExeName is the game's program, in every version.
 const ExeName = "eqgame.exe"
 
 // DataFiles are generated from the server database by export_client_files.exe.
 // The client reads them from its root and keeps a second copy in Resources\.
 var DataFiles = []string{"spells_us.txt", "dbstr_us.txt", "SkillCaps.txt", "BaseData.txt"}
 
-// Validate checks that dir looks like a RoF2 client folder.
-func Validate(dir string) error {
-	if dir == "" {
-		return errors.New("no game folder has been chosen yet")
-	}
-	fi, err := os.Stat(dir)
-	if err != nil || !fi.IsDir() {
-		return fmt.Errorf("the game folder %s does not exist", dir)
-	}
-	if _, err := os.Stat(filepath.Join(dir, ExeName)); err != nil {
-		return fmt.Errorf("%s has no %s; choose the folder that contains it", dir, ExeName)
-	}
-	if fi, err := os.Stat(filepath.Join(dir, "uifiles")); err != nil || !fi.IsDir() {
+// checkRoF2 checks that dir is a full client folder with the right eqgame.exe.
+func checkRoF2(dir string) error {
+	if fi, err := os.Stat(Path(dir, "uifiles")); err != nil || !fi.IsDir() {
 		return fmt.Errorf("%s has no uifiles folder, so it does not look like a full EverQuest client", dir)
+	}
+	if !IsRoF2(dir) {
+		return fmt.Errorf("the eqgame.exe in %s is not the Rain of Fear 2 build the server needs", dir)
 	}
 	return nil
 }
 
-// FindClients looks for client folders under roots, up to two levels deep.
-func FindClients(roots []string) []string {
-	var found []string
-	seen := map[string]bool{}
-	add := func(d string) {
-		key := strings.ToLower(filepath.Clean(d))
-		if !seen[key] && Validate(d) == nil {
-			seen[key] = true
-			found = append(found, d)
-		}
-	}
-	for _, root := range roots {
-		add(root)
-		level1, _ := os.ReadDir(root)
-		for _, e := range level1 {
-			if !e.IsDir() {
-				continue
-			}
-			d1 := filepath.Join(root, e.Name())
-			add(d1)
-			level2, _ := os.ReadDir(d1)
-			for _, e2 := range level2 {
-				if e2.IsDir() {
-					add(filepath.Join(d1, e2.Name()))
-				}
-			}
-		}
-	}
-	return found
-}
-
 // ExeNeedsWork reports whether PrepareExe would change eqgame.exe.
 func ExeNeedsWork(clientDir string) (bool, error) {
-	buf, err := os.ReadFile(filepath.Join(clientDir, ExeName))
+	buf, err := os.ReadFile(Path(clientDir, ExeName))
 	if err != nil {
 		return false, err
 	}
@@ -97,7 +64,7 @@ func ExeNeedsWork(clientDir string) (bool, error) {
 // IsRoF2 reports whether dir holds the RoF2 eqgame.exe the spell book patch
 // is made for (patched already or not).
 func IsRoF2(dir string) bool {
-	buf, err := os.ReadFile(filepath.Join(dir, ExeName))
+	buf, err := os.ReadFile(Path(dir, ExeName))
 	if err != nil {
 		return false
 	}
@@ -122,7 +89,7 @@ type ExeResult struct {
 // PrepareExe makes sure eqgame.exe has the 1440-slot spellbook patch and the
 // 4GB flag. The original is backed up through the ledger before it is replaced.
 func PrepareExe(clientDir string, l *Ledger) (ExeResult, error) {
-	exe := filepath.Join(clientDir, ExeName)
+	exe := Path(clientDir, ExeName)
 	buf, err := os.ReadFile(exe)
 	if err != nil {
 		return ExeResult{}, err
@@ -194,7 +161,7 @@ func InstallOverlay(clientDir, overlayDir string, l *Ledger) (int, error) {
 		if err := l.Touch(clientDir, rel); err != nil {
 			return err
 		}
-		if err := copyFile(p, filepath.Join(clientDir, rel)); err != nil {
+		if err := copyFile(p, Path(clientDir, rel)); err != nil {
 			return fmt.Errorf("copying %s into the game folder: %w", rel, err)
 		}
 		n++
@@ -209,33 +176,62 @@ func InstallFile(clientDir, rel, src string, l *Ledger) error {
 	if err := l.Touch(clientDir, rel); err != nil {
 		return err
 	}
-	if err := copyFile(src, filepath.Join(clientDir, rel)); err != nil {
+	if err := copyFile(src, Path(clientDir, rel)); err != nil {
 		return fmt.Errorf("copying %s into the game folder: %w", rel, err)
 	}
 	return nil
 }
 
-// WriteEqhost points the client at the local login server.
-func WriteEqhost(clientDir, host string, port int, l *Ledger) error {
-	if err := l.Touch(clientDir, "eqhost.txt"); err != nil {
-		return err
+// Eqhost is the client's eqhost.txt for one login server.
+func (k *Kind) Eqhost(host string, port int) string {
+	if k == TAKP {
+		return EqhostTAKP(host, port)
 	}
-	content := fmt.Sprintf("[LoginServer]\r\nHost=%s:%d\r\n", host, port)
-	return os.WriteFile(filepath.Join(clientDir, "eqhost.txt"), []byte(content), 0o644)
+	return fmt.Sprintf("[LoginServer]\r\nHost=%s:%d\r\n", host, port)
 }
 
-// CopyDataFiles copies the exported database files into the client root and Resources\.
-func CopyDataFiles(exportDir, clientDir string, l *Ledger) error {
-	for _, name := range DataFiles {
+// WriteEqhost points the client at the login server and reports whether the
+// file changed. One that already points there is left as it is.
+func (k *Kind) WriteEqhost(clientDir, host string, port int, l *Ledger) (bool, error) {
+	content := k.Eqhost(host, port)
+	p := Path(clientDir, "eqhost.txt")
+	if old, err := os.ReadFile(p); err == nil {
+		at := fmt.Sprintf("%s:%d", host, port)
+		if k == RoF2 && strings.Contains(string(old), "Host="+at) || string(old) == content {
+			return false, nil
+		}
+	}
+	if err := l.Touch(clientDir, "eqhost.txt"); err != nil {
+		return false, err
+	}
+	return true, writeFileAtomic(p, []byte(content))
+}
+
+// DataFiles are the files the client needs from the server database.
+func (k *Kind) DataFiles() []string {
+	if k == TAKP {
+		return TAKPFiles
+	}
+	return DataFiles
+}
+
+// CopyDataFiles copies the exported database files into the client: its root
+// and, for RoF2, Resources\.
+func (k *Kind) CopyDataFiles(exportDir, clientDir string, l *Ledger) error {
+	for _, name := range k.DataFiles() {
 		src := filepath.Join(exportDir, name)
-		if _, err := os.Stat(src); err != nil {
+		if fi, err := os.Stat(src); err != nil || fi.Size() == 0 {
 			return fmt.Errorf("the server's export tool did not write %s (its log is console-export-client-files.log under Settings, Logs)", name)
 		}
-		for _, rel := range []string{name, filepath.Join("Resources", name)} {
+		places := []string{name}
+		if k == RoF2 {
+			places = append(places, filepath.Join("Resources", name))
+		}
+		for _, rel := range places {
 			if err := l.Touch(clientDir, rel); err != nil {
 				return err
 			}
-			if err := copyFile(src, filepath.Join(clientDir, rel)); err != nil {
+			if err := copyFile(src, Path(clientDir, rel)); err != nil {
 				return err
 			}
 		}
@@ -248,7 +244,7 @@ func CopyDataFiles(exportDir, clientDir string, l *Ledger) error {
 // its advice reset their skin and lose the custom windows. Returns false when the
 // line is already blank or absent.
 func SilenceXMLWarning(clientDir string, l *Ledger) (bool, error) {
-	p := filepath.Join(clientDir, "eqstr_us.txt")
+	p := Path(clientDir, "eqstr_us.txt")
 	data, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -280,8 +276,8 @@ func SilenceXMLWarning(clientDir string, l *Ledger) (bool, error) {
 // lon_data folder, which the card game in world needs. Returns false when the
 // client has no card data.
 func CopyLoNData(clientDir, serverDir string) (bool, error) {
-	src := filepath.Join(clientDir, "LegendsOfNorrath", "data")
-	if _, err := os.Stat(filepath.Join(src, "archetypes", "index.dat")); err != nil {
+	src := Path(clientDir, filepath.Join("LegendsOfNorrath", "data"))
+	if _, err := os.Stat(Path(src, filepath.Join("archetypes", "index.dat"))); err != nil {
 		return false, nil
 	}
 	dest := filepath.Join(serverDir, "lon_data")
@@ -293,7 +289,8 @@ func CopyLoNData(clientDir, serverDir string) (bool, error) {
 		if err != nil {
 			return err
 		}
-		target := filepath.Join(dest, rel)
+		// The server opens these names in lower case.
+		target := filepath.Join(dest, strings.ToLower(rel))
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}
@@ -349,7 +346,7 @@ func writeFileAtomic(path string, data []byte) error {
 // RecordState fills the client part of installed state; kept here so callers
 // share one notion of what "prepared" means.
 func RecordState(cs *state.ClientState, dir string) {
-	if !strings.EqualFold(filepath.Clean(cs.Dir), filepath.Clean(dir)) {
+	if !SameFolder(cs.Dir, dir) {
 		*cs = state.ClientState{Dir: dir}
 	}
 }

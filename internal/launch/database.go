@@ -420,7 +420,7 @@ func (l *Launcher) importDump(ctx context.Context, db *mariadb.Instance, path, n
 		return err
 	}
 	if count < 50 {
-		return fmt.Errorf("the import finished but created only %d tables in %s; is this a complete Triptych database?", count, name)
+		return fmt.Errorf("the import finished but created only %d tables in %s; is this a complete world database?", count, name)
 	}
 	l.logf("Loaded the world database (%d tables).", count)
 	l.progress(-1, 0)

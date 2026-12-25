@@ -122,7 +122,7 @@ func run() error {
 
 	// Look for a newer server pack once, for the Play page; starting the
 	// server installs it. And for a newer MultiEQ.
-	go s.L.CheckForUpdate(context.Background())
+	go s.L().CheckForUpdate(context.Background())
 	go s.CheckAppUpdate(context.Background())
 
 	watch(s, browser)
@@ -136,11 +136,11 @@ func run() error {
 	s.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if s.L.ServersRunning() {
-		s.L.Logf("The launcher window was closed; stopping the server.")
+	if s.L().ServersRunning() {
+		s.L().Logf("The launcher window was closed; stopping the server.")
 	}
-	s.L.StopServers(ctx) // the database stops with the server
-	s.L.Close()
+	s.L().StopServers(ctx) // the database stops with the server
+	s.L().Close()
 	shut, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel2()
 	srv.Shutdown(shut)
@@ -165,7 +165,7 @@ func watch(s *web.Server, browser string) {
 			if !fallback && browser != "" && time.Since(start) > firstWindow {
 				// The app window did not connect; try the default browser once.
 				fallback = true
-				s.L.Logf("The window did not open in %s; trying the default browser.", browser)
+				s.L().Logf("The window did not open in %s; trying the default browser.", browser)
 				desktop.OpenDefault(s.URL())
 			}
 			if time.Since(start) < giveUpWindow {
@@ -174,7 +174,7 @@ func watch(s *web.Server, browser string) {
 		} else if time.Since(emptySince) < closeGrace {
 			continue
 		}
-		if s.L.GamesRunning() > 0 {
+		if s.L().GamesRunning() > 0 {
 			continue // the server stays up while anyone plays; the window can be reopened
 		}
 		if s.Busy() {

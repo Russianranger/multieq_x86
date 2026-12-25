@@ -11,7 +11,7 @@ import (
 // when a service is ready; UDP ports are only checked for conflicts.
 const (
 	LoginWorldPort  = 5998 // TCP: login server accepts world here
-	LoginClientPort = 5999 // UDP: RoF2 clients log in here
+	LoginClientPort = 5999 // UDP: RoF2 clients log in here (TAKP's: Server.LoginPort)
 	WorldClientPort = 9000 // UDP: clients talk to world here
 	WorldTCPPort    = 9001 // TCP: zones, UCS and QueryServ connect to world here
 	TelnetPort      = 9002 // TCP, bound to 127.0.0.1

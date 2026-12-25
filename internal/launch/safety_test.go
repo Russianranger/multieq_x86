@@ -299,7 +299,7 @@ func TestImportChecksTheFileFirst(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "other.sql"), []byte(worldDump("another_world", 3, "")), 0o644)
 	bad["other.sql"] = "is for the database"
 	os.WriteFile(filepath.Join(dir, "small.sql"), []byte("CREATE DATABASE `release_peq`;\nUSE `release_peq`;\nCREATE TABLE `account` (`id` int);\n"), 0o644)
-	bad["small.sql"] = "not a complete Triptych world"
+	bad["small.sql"] = "not a complete world database"
 	zf, _ := os.Create(filepath.Join(dir, "two.zip"))
 	zw := zip.NewWriter(zf)
 	for _, n := range []string{"a.sql", "b.sql"} {

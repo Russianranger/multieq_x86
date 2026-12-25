@@ -1,0 +1,86 @@
+{
+    "server": {
+        "world": {
+            "shortname": "TAKP",
+            "longname": "TAKP World",
+            "address": "127.0.0.1",
+            "localaddress": "127.0.0.1",
+            "key": "CHANGE_ME",
+            "loginserver": {
+                "host": "127.0.0.1",
+                "port": 5998,
+                "account": "",
+                "password": "",
+                "legacy": 0
+            },
+            "tcp": {
+                "ip": "127.0.0.1",
+                "port": 9001
+            },
+            "telnet": {
+                "ip": "127.0.0.1",
+                "port": 9002,
+                "enabled": "true"
+            },
+            "http": {
+                "enabled": "false",
+                "port": 9080,
+                "mimefile": "mime.types"
+            }
+        },
+        "database": {
+            "host": "127.0.0.1",
+            "port": 3306,
+            "username": "eqemu",
+            "password": "CHANGE_ME",
+            "db": "takp"
+        },
+        "qsdatabase": {
+            "host": "127.0.0.1",
+            "port": 3306,
+            "username": "eqemu",
+            "password": "CHANGE_ME",
+            "db": "takp"
+        },
+        "queryserver": {
+            "host": "127.0.0.1",
+            "port": 9003
+        },
+        "ucs": {
+            "host": "127.0.0.1",
+            "port": 7778
+        },
+        "zones": {
+            "defaultstatus": 0,
+            "ports": {
+                "low": 7000,
+                "high": 7300
+            }
+        },
+        "files": {
+            "opcodes": "opcodes.conf",
+            "chat_opcodes": "chat_opcodes.conf"
+        },
+        "directories": {
+            "maps": "maps/",
+            "quests": "quests/",
+            "lua_modules": "quests/lua_modules/",
+            "patches": "./",
+            "opcodes": "./",
+            "shared_memory": "shared/",
+            "logs": "logs/"
+        },
+        "launcher": {
+            "exe": "zone.exe",
+            "logprefix": "logs/zone-",
+            "logsuffix": ".log",
+            "timers": {
+                "restart": 5000,
+                "reterminate": 10000,
+                "initial": 30000,
+                "interval": 2000
+            }
+        },
+        "auto_database_updates": false
+    }
+}

@@ -501,10 +501,27 @@ func (m *Instance) Import(ctx context.Context, r io.Reader, size int64, progress
 		return err
 	}
 	counted := &countingReader{r: r, total: size, progress: progress}
-	if err := m.run(ctx, 6*time.Hour, exe, []string{"--batch"}, CleanPreamble(counted, m.Lines), io.Discard, "mariadb-import.log"); err != nil {
+	if err := m.run(ctx, 6*time.Hour, exe, []string{"--batch"}, WithoutDefiners(CleanPreamble(counted, m.Lines)), io.Discard, "mariadb-import.log"); err != nil {
 		return fmt.Errorf("importing the database failed: %w", err)
 	}
 	return nil
+}
+
+// RunFile runs a file of SQL statements in a database.
+func (m *Instance) RunFile(ctx context.Context, db, path string) error {
+	if !identRe.MatchString(db) {
+		return fmt.Errorf("invalid database name %q", db)
+	}
+	exe, err := m.clientExe()
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return m.run(ctx, 30*time.Minute, exe, []string{"--batch", "--database=" + db}, f, io.Discard, "mariadb-updates.log")
 }
 
 // Dump writes a gzip-compressed backup of one database to dest.

@@ -20,7 +20,9 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/pack"
 )
 
-// PackTagPrefix starts the tag of every server-pack release.
+// PackTagPrefix starts the tag of every server-pack release for Triptych on
+// Windows. Other packs have tags of their own (see World.PackTag), so a
+// launcher never finds one it cannot use.
 const PackTagPrefix = "server-"
 
 // Source supplies a server pack: its manifest and its component files.
@@ -37,6 +39,7 @@ type Source interface {
 // GitHubSource finds the newest server pack among a repository's releases.
 type GitHubSource struct {
 	Repo              string
+	TagPrefix         string // which packs to look at (default: PackTagPrefix)
 	IncludePrerelease bool
 	Releases          *ghrel.Client
 	Download          *fetch.Downloader
@@ -65,14 +68,18 @@ func (g *GitHubSource) Resolve(ctx context.Context) (*pack.Manifest, error) {
 	g.mu.Lock()
 	pre := g.IncludePrerelease
 	g.mu.Unlock()
-	rel, ok := ghrel.Latest(list, PackTagPrefix, pre)
+	prefix := g.TagPrefix
+	if prefix == "" {
+		prefix = PackTagPrefix
+	}
+	rel, ok := ghrel.Latest(list, prefix, pre)
 	if !ok {
 		if !pre {
-			if _, any := ghrel.Latest(list, PackTagPrefix, true); any {
+			if _, any := ghrel.Latest(list, prefix, true); any {
 				return nil, errors.New("only test builds of the server have been published so far; tick \"Include test builds\" under Manage, Updates & builds to install one")
 			}
 		}
-		return nil, fmt.Errorf("no server pack has been published in %s yet", g.Describe())
+		return nil, fmt.Errorf("no server pack for this world and system has been published in %s yet", g.Describe())
 	}
 	asset, ok := rel.Asset(pack.ManifestFile)
 	if !ok {
@@ -164,6 +171,23 @@ func (g *GitHubSource) FetchVersion(ctx context.Context, version string, c pack.
 	}
 	return dest, nil
 }
+
+// NoPacks stands in where a world has no server packs for this system.
+type NoPacks struct{ World string }
+
+// Resolve implements Source.
+func (n NoPacks) Resolve(context.Context) (*pack.Manifest, error) {
+	return nil, fmt.Errorf("the %s world has no server pack for this system yet", n.World)
+}
+
+// Fetch implements Source.
+func (n NoPacks) Fetch(context.Context, pack.Component, string, func(done, total int64)) (string, error) {
+	_, err := n.Resolve(context.Background())
+	return "", err
+}
+
+// Describe implements Source.
+func (n NoPacks) Describe() string { return "nowhere" }
 
 // DirSource reads a pack from a folder holding manifest.json and the component
 // files, as produced by the server-pack build. Used for testing a pack before it

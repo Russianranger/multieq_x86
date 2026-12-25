@@ -240,6 +240,8 @@ func TestRemovable(t *testing.T) {
 		"/dev/mmcblk0p1 /run/media/mmcblk0p1 ext4 rw 0 0",
 		`/dev/sda1 /run/media/deck/My\040Card ext4 rw 0 0`,
 		"/dev/sda1 /run/media/mmcblk0p1 ext4 rw 0 0",
+		"tmpfs /run/media/deck/My\\040Card/some/deep/mount tmpfs rw 0 0",
+		"tmpfs /mnt/a/b tmpfs rw 0 0",
 		"proc /proc proc rw 0 0", "",
 	}, "\n"))
 	want := []string{"/run/media/deck/My Card", "/run/media/mmcblk0p1"}

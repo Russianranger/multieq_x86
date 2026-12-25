@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -16,91 +17,56 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
-// DefaultClientSearchRoots are the usual places a RoF2 client is kept.
-func DefaultClientSearchRoots() []string {
-	var roots []string
-	for _, d := range []string{"C", "D", "E", "F"} {
-		roots = append(roots, d+`:\`)
+// searchRoots are the folders to look for a game folder in.
+func (l *Launcher) searchRoots() []string {
+	if l.ClientSearchRoots != nil {
+		return l.ClientSearchRoots
 	}
-	for _, env := range []string{"ProgramFiles(x86)", "ProgramFiles", "PUBLIC"} {
-		if v := os.Getenv(env); v != "" {
-			roots = append(roots, v)
-		}
-	}
-	if v := os.Getenv("ProgramFiles(x86)"); v != "" {
-		roots = append(roots, filepath.Join(v, "Steam", "steamapps", "common"))
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		for _, sub := range []string{"Desktop", "Documents", "Downloads", "Games", ""} {
-			roots = append(roots, filepath.Join(home, sub))
-		}
-	}
-	return roots
+	return DefaultClientSearchRoots()
 }
 
-// ClientCandidate is a game folder found on this PC.
-type ClientCandidate struct {
-	Dir  string `json:"dir"`
-	RoF2 bool   `json:"rof2"`
+// FindClientFolders looks for EverQuest game folders in the usual places. The
+// ones this world can use come first; the others say what they are.
+func (l *Launcher) FindClientFolders() []eqclient.Found {
+	return l.world().Client.Find(l.searchRoots())
 }
 
-// FindClientFolders looks for EverQuest game folders in the usual places.
-// Rain of Fear 2 folders come first.
-func (l *Launcher) FindClientFolders() []ClientCandidate {
-	roots := l.ClientSearchRoots
-	if roots == nil {
-		roots = DefaultClientSearchRoots()
-	}
-	var rof2, other []ClientCandidate
-	for _, d := range eqclient.FindClients(roots) {
-		if eqclient.IsRoF2(d) {
-			rof2 = append(rof2, ClientCandidate{Dir: d, RoF2: true})
-		} else {
-			other = append(other, ClientCandidate{Dir: d})
-		}
-	}
-	return append(rof2, other...)
+// CheckClientFolder describes the EverQuest in a folder.
+func (l *Launcher) CheckClientFolder(dir string) eqclient.Found {
+	return l.world().Client.Look(dir)
 }
 
 // ensureClientDir makes sure a valid game folder is set, finding or asking for one.
 func (l *Launcher) ensureClientDir() error {
-	if eqclient.Validate(l.Settings.ClientDir) == nil {
+	kind := l.world().Client
+	if kind.Check(l.Settings.ClientDir) == nil {
 		return nil
 	}
 	l.status("Looking for the EverQuest game folder")
-	roots := l.ClientSearchRoots
-	if roots == nil {
-		roots = DefaultClientSearchRoots()
-	}
-	found := eqclient.FindClients(roots)
-	var rof2 []string
-	for _, d := range found {
-		if eqclient.IsRoF2(d) {
-			rof2 = append(rof2, d)
+	var fits []string
+	for _, f := range l.FindClientFolders() {
+		if f.Fits {
+			fits = append(fits, f.Dir)
 		}
-	}
-	if len(rof2) > 0 {
-		found = rof2 // other EverQuest versions cannot play on this server
 	}
 	var dir string
-	if len(rof2) == 1 && l.Settings.ClientDir == "" {
-		dir = rof2[0]
+	if len(fits) == 1 && l.Settings.ClientDir == "" {
+		dir = fits[0]
 		l.logf("Found the game in %s.", dir)
 	} else {
-		dir = l.UI.PickClientFolder(found)
+		dir = l.UI.PickClientFolder(fits)
 		if dir == "" {
-			return fmt.Errorf("no game folder was chosen. Choose the folder that contains eqgame.exe (Settings, Client) and try again")
+			return fmt.Errorf("no game folder was chosen. Choose the folder with eqgame.exe of %s (Settings, Client) and try again", kind.Describe)
 		}
 	}
-	if err := eqclient.Validate(dir); err != nil {
-		return err
-	}
-	return l.setClientDir(dir)
+	return l.SetClientDir(dir)
 }
 
-// SetClientDir changes the game folder (from the "Game folder" button).
+// SetClientDir changes the game folder (from the "Game folder" button). It
+// refuses a folder this world cannot use and says what is in it.
 func (l *Launcher) SetClientDir(dir string) error {
-	if err := eqclient.Validate(dir); err != nil {
+	dir = eqclient.Real(dir)
+	if err := l.world().Client.Check(dir); err != nil {
 		return err
 	}
 	return l.setClientDir(dir)
@@ -130,44 +96,86 @@ func (l *Launcher) migrateLedger() {
 func (l *Launcher) gameRunningIn(dir string) bool {
 	list, _ := procs.List([]string{eqclient.ExeName})
 	for _, p := range list {
-		if p.Path != "" && strings.EqualFold(filepath.Dir(p.Path), filepath.Clean(dir)) {
+		if p.Path != "" && eqclient.SameFolder(filepath.Dir(p.Path), dir) {
 			return true
 		}
 	}
 	return false
 }
 
-// permissionHint explains the usual reason Windows refuses changes in the game
-// folder: it is under Program Files.
+// permissionHint explains the usual reason changes in the game folder are
+// refused: on Windows, that it is under Program Files.
 func permissionHint(err error, dir string) error {
-	if err != nil && errors.Is(err, os.ErrPermission) {
-		return fmt.Errorf("Windows did not allow changes in %s (%w). Copy the EverQuest folder somewhere outside Program Files, "+
-			"for example C:\\Games\\EverQuest, and choose that folder with \"Game folder\"", dir, err)
+	if err == nil || !errors.Is(err, os.ErrPermission) {
+		return err
 	}
-	return err
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("changes in %s are not allowed (%w). Copy the EverQuest folder into your home folder or onto the SD card, and choose that folder", dir, err)
+	}
+	return fmt.Errorf("Windows did not allow changes in %s (%w). Copy the EverQuest folder somewhere outside Program Files, "+
+		"for example C:\\Games\\EverQuest, and choose that folder with \"Game folder\"", dir, err)
 }
 
-// prepareClientProgram patches eqgame.exe and copies the add-on files. It runs
-// before the server starts so a wrong game folder is reported quickly.
+// prepareClientProgram patches eqgame.exe where the client needs it and copies
+// the add-on files. It runs before the server starts so a wrong game folder is
+// reported quickly.
 func (l *Launcher) prepareClientProgram(ctx context.Context) error {
 	if err := permissionHint(l.prepareClientProgramIn(l.Settings.ClientDir), l.Settings.ClientDir); err != nil {
 		return err
 	}
-	l.applyAddon(ctx)
-	return nil
+	if l.world().Client == eqclient.RoF2 {
+		l.applyAddon(ctx)
+	}
+	return l.prepareRunner(ctx)
 }
 
 func (l *Launcher) prepareClientProgramIn(dir string) error {
-	cs := &l.installed.Client
-	if !strings.EqualFold(filepath.Clean(cs.Dir), filepath.Clean(dir)) {
-		cs.Dir = dir
-		cs.ExePatchedSHA, cs.OverlaySHA, cs.ExportedFor, cs.EqhostTarget = "", "", "", ""
-		cs.LoNDataCopied, cs.XMLWarningFixed = false, false
+	kind := l.world().Client
+	if err := kind.Check(dir); err != nil {
+		return err
 	}
+	cs := &l.installed.Client
+	eqclient.RecordState(cs, dir)
 	led, err := l.ledger(dir)
 	if err != nil {
 		return err
 	}
+	if kind == eqclient.RoF2 {
+		if err := l.patchClient(dir, led); err != nil {
+			return err
+		}
+	}
+	if err := l.prepareDisplay(dir, led); err != nil {
+		l.logf("Could not set up the game's display settings: %v", err)
+	}
+	overlay := l.installed.Components[pack.CompClient]
+	if overlay.SHA256 != "" && (cs.OverlaySHA != overlay.SHA256 || !kind.HasOverlay(dir)) {
+		if l.gameRunningIn(dir) {
+			return fmt.Errorf("EverQuest is running from %s and its add-on files still need copying. Close it and press Play again", dir)
+		}
+		n, err := eqclient.InstallOverlay(dir, l.Paths.ClientOverlay(), led)
+		if err != nil {
+			return err
+		}
+		cs.OverlaySHA = overlay.SHA256
+		l.logf("Copied %d add-on files into the game folder.", n)
+	}
+	if kind == eqclient.RoF2 && l.Settings.SilenceXMLWarning && !cs.XMLWarningFixed {
+		if changed, err := eqclient.SilenceXMLWarning(dir, led); err != nil {
+			l.logf("Could not turn off the UI-file warning: %v", err)
+		} else {
+			cs.XMLWarningFixed = true
+			if changed {
+				l.logf("Turned off the \"XML files are not compatible\" warning.")
+			}
+		}
+	}
+	return l.saveInstalled()
+}
+
+// patchClient gives a RoF2 eqgame.exe the larger spell book.
+func (l *Launcher) patchClient(dir string, led *eqclient.Ledger) error {
+	cs := &l.installed.Client
 	needs, err := eqclient.ExeNeedsWork(dir)
 	if err != nil {
 		return err
@@ -183,28 +191,7 @@ func (l *Launcher) prepareClientProgramIn(dir string) error {
 		l.logf("%s.", strings.ToUpper(res.Note[:1])+res.Note[1:])
 	}
 	cs.ExePatchedSHA = res.SHA256
-
-	overlay := l.installed.Components[pack.CompClient]
-	_, dllErr := os.Stat(filepath.Join(dir, "dinput8.dll"))
-	if overlay.SHA256 != "" && (cs.OverlaySHA != overlay.SHA256 || dllErr != nil) {
-		n, err := eqclient.InstallOverlay(dir, l.Paths.ClientOverlay(), led)
-		if err != nil {
-			return err
-		}
-		cs.OverlaySHA = overlay.SHA256
-		l.logf("Copied %d add-on files into the game folder.", n)
-	}
-	if l.Settings.SilenceXMLWarning && !cs.XMLWarningFixed {
-		if changed, err := eqclient.SilenceXMLWarning(dir, led); err != nil {
-			l.logf("Could not turn off the UI-file warning: %v", err)
-		} else {
-			cs.XMLWarningFixed = true
-			if changed {
-				l.logf("Turned off the \"XML files are not compatible\" warning.")
-			}
-		}
-	}
-	return l.saveInstalled()
+	return nil
 }
 
 // prepareClientData exports the spell and skill files from the database into
@@ -214,14 +201,15 @@ func (l *Launcher) prepareClientData(ctx context.Context, force bool) error {
 }
 
 func (l *Launcher) prepareClientDataIn(ctx context.Context, dir string, force bool) error {
+	kind := l.world().Client
 	cs := &l.installed.Client
 	led, err := l.ledger(dir)
 	if err != nil {
 		return err
 	}
 	missing := false
-	for _, f := range eqclient.DataFiles {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+	for _, f := range kind.DataFiles() {
+		if !eqclient.Has(dir, f) {
 			missing = true
 		}
 	}
@@ -235,7 +223,7 @@ func (l *Launcher) prepareClientDataIn(ctx context.Context, dir string, force bo
 		if err := l.runTool(ctx, eqemu.ExportStep(), nil); err != nil {
 			return err
 		}
-		if err := eqclient.CopyDataFiles(lay.Export(), dir, led); err != nil {
+		if err := kind.CopyDataFiles(lay.Export(), dir, led); err != nil {
 			return err
 		}
 		cs.ExportedFor = l.manifest.Version
@@ -246,15 +234,15 @@ func (l *Launcher) prepareClientDataIn(ctx context.Context, dir string, force bo
 		host = "127.0.0.1"
 	}
 	target := fmt.Sprintf("%s:%d", host, l.manifest.Server.LoginPort)
-	eqhost := filepath.Join(dir, "eqhost.txt")
-	if data, err := os.ReadFile(eqhost); err != nil || !strings.Contains(string(data), "Host="+target) {
-		if err := eqclient.WriteEqhost(dir, host, l.manifest.Server.LoginPort, led); err != nil {
-			return err
-		}
+	changed, err := kind.WriteEqhost(dir, host, l.manifest.Server.LoginPort, led)
+	if err != nil {
+		return err
+	}
+	if changed {
 		l.logf("Pointed the game at this server (%s).", target)
 	}
 	cs.EqhostTarget = target
-	if _, err := os.Stat(filepath.Join(l.layout().LoNData(), "archetypes", "storage.dat")); err != nil {
+	if kind == eqclient.RoF2 && !l.CardDataReady() {
 		copied, err := eqclient.CopyLoNData(dir, l.Paths.Server())
 		switch {
 		case err != nil:
@@ -354,10 +342,17 @@ func (l *Launcher) StopClient() int {
 	l.mu.Unlock()
 	n := 0
 	for _, g := range games {
-		if !g.Exited() {
-			g.Kill()
-			n++
+		if g.Exited() {
+			continue
 		}
+		if l.usesProton() {
+			l.closeGames()
+			// Proton ends by itself once the game is gone.
+			g.Stop(10 * time.Second)
+		} else {
+			g.Kill()
+		}
+		n++
 	}
 	l.changed()
 	return n
@@ -373,23 +368,27 @@ func (l *Launcher) FocusGame() bool {
 	return false
 }
 
-// gameCommand returns the program and arguments that open the game.
-func (l *Launcher) gameCommand(dir string) (string, []string) {
-	if l.GameCommand != nil {
-		return l.GameCommand(dir)
-	}
-	return filepath.Join(dir, eqclient.ExeName), []string{"patchme"}
-}
-
 // startGame opens EverQuest, already pointed at this server.
 func (l *Launcher) startGame() error {
 	dir := l.Settings.ClientDir
-	exe, args := l.gameCommand(dir)
-	if _, err := os.Stat(exe); err != nil {
-		return fmt.Errorf("%s is missing", exe)
+	start, err := l.gameStart(dir)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(start.Program); err != nil {
+		return fmt.Errorf("%s is missing", start.Program)
 	}
 	l.status("Opening EverQuest")
-	g, err := procs.Start(procs.Spec{Name: "EverQuest", Path: exe, Args: args, Dir: dir, Visible: true})
+	l.mu.Lock()
+	open := l.openGame
+	l.mu.Unlock()
+	if open == nil {
+		open = func(s GameStart) (*procs.Proc, error) { return procs.Start(s.Spec(os.Environ())) }
+	}
+	if start.Log != "" {
+		rotateLog(start.Log, 5<<20)
+	}
+	g, err := open(start)
 	if err != nil {
 		return err
 	}
@@ -407,7 +406,7 @@ func (l *Launcher) startGame() error {
 	case <-g.Done():
 		if code := g.ExitCode(); code != 0 {
 			go l.stopAfterGame(g)
-			return fmt.Errorf("EverQuest closed right after it opened (%s). Check the game folder under Settings → Client; details are on the Logs page", exitText(code))
+			return l.closedEarly(code)
 		}
 	case <-time.After(settle):
 	}
