@@ -123,8 +123,8 @@ func TestTAKPWorld(t *testing.T) {
 	if auto := loginConfig(t, l)["account"]["auto_create_accounts"]; auto != true {
 		t.Errorf("auto_create_accounts = %v in a world without accounts", auto)
 	}
-	if !l.NeedsLogin() || !strings.Contains(l.LoginAdvice(), "twice") {
-		t.Errorf("NeedsLogin = %v, advice %q", l.NeedsLogin(), l.LoginAdvice())
+	if !l.Snapshot().World.NeedsLogin || !strings.Contains(l.LoginAdvice(), "twice") {
+		t.Errorf("snapshot %+v, advice %q", l.Snapshot().World, l.LoginAdvice())
 	}
 	if err := l.SaveLogin(ctx, "row an", "secret", false); err == nil {
 		t.Error("a name with a space was accepted")
@@ -138,7 +138,7 @@ func TestTAKPWorld(t *testing.T) {
 	if err := l.SaveLogin(ctx, "rowan", "other", true); err != nil {
 		t.Errorf("a new password: %v", err)
 	}
-	if l.NeedsLogin() || !strings.Contains(l.LoginAdvice(), "sign in as rowan to find Fippy") {
+	if l.Snapshot().World.NeedsLogin || !strings.Contains(l.LoginAdvice(), "sign in as rowan to find Fippy") {
 		t.Errorf("advice with an account: %q", l.LoginAdvice())
 	}
 	snap := l.Snapshot()

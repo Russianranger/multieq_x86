@@ -70,6 +70,8 @@ type UIPrefs struct {
 	// Account is the login name the player said is theirs (Find my
 	// character); Play then says which name to sign in with.
 	Account string `json:"account,omitempty"`
+	// Steam is set once the world was added to the Steam library.
+	Steam bool `json:"steam,omitempty"`
 }
 
 // Secrets are random values for the local server. They never leave this PC.

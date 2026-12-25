@@ -49,6 +49,18 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 	// Tasks that take a while run in the background; the window follows them
 	// through events and gets a result when they end.
+	run := func(w http.ResponseWriter, title string, fn func(ctx context.Context) (string, error)) {
+		if !s.reserveTask() {
+			writeError(w, http.StatusConflict, launch.ErrBusy)
+			return
+		}
+		go func() {
+			msg, err := fn(context.Background())
+			s.releaseTask()
+			s.finish(title, msg, err)
+		}()
+		writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
+	}
 	task := func(path, title string, fn func(ctx context.Context, body []byte) (string, error)) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -56,16 +68,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}
-			if !s.reserveTask() {
-				writeError(w, http.StatusConflict, launch.ErrBusy)
-				return
-			}
-			go func() {
-				msg, err := fn(context.Background(), body)
-				s.releaseTask()
-				s.finish(title, msg, err)
-			}()
-			writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
+			run(w, title, func(ctx context.Context) (string, error) { return fn(ctx, body) })
 		})
 	}
 	// f is a method of the launcher; which launcher is looked up at each call,
@@ -73,14 +76,41 @@ func (s *Server) routes(mux *http.ServeMux) {
 	none := func(f func(*launch.Launcher, context.Context) error, msg string) func(context.Context, []byte) (string, error) {
 		return func(ctx context.Context, _ []byte) (string, error) { return msg, f(s.L(), ctx) }
 	}
-	task("/api/play", "Play", func(ctx context.Context, _ []byte) (string, error) {
-		if s.L().ClientDir() == "" {
-			return "", errors.New("choose your EverQuest game folder first (Settings → Client)")
+	// Play takes the account to make first, for a world whose login server
+	// does not (snapshot.world.needsLogin). What is wrong with its name or
+	// password is answered at once, so the window can keep its form open.
+	mux.HandleFunc("POST /api/play", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Login *struct {
+				Name     string `json:"name"`
+				Password string `json:"password"`
+			} `json:"login"`
 		}
-		if err := s.L().Play(ctx); err != nil {
-			return "", err
+		if r.ContentLength != 0 && !readJSON(w, r, &req) {
+			return
 		}
-		return "EverQuest is opening. " + s.L().LoginAdvice(), nil
+		if req.Login != nil {
+			if err := s.L().CheckLogin(req.Login.Name, req.Login.Password); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		run(w, "Play", func(ctx context.Context) (string, error) {
+			if s.L().ClientDir() == "" {
+				return "", errors.New("choose your EverQuest game folder first (Settings → Client)")
+			}
+			if req.Login == nil {
+				if err := s.L().Play(ctx); err != nil {
+					return "", err
+				}
+				return "EverQuest is opening. " + s.L().LoginAdvice(), nil
+			}
+			name := strings.TrimSpace(req.Login.Name)
+			if err := s.L().PlayAs(ctx, name, req.Login.Password); err != nil {
+				return "", err
+			}
+			return "EverQuest is opening. At the login screen, sign in as " + name + ".", nil
+		})
 	})
 	task("/api/server/start", "Start server", none((*launch.Launcher).StartServer, "The server is running."))
 	// Stop, restart and update refuse while EverQuest is open unless the

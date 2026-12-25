@@ -132,10 +132,12 @@ func (l *Launcher) Restart(ctx context.Context, force bool) (StopReport, error) 
 // Play does whatever is needed to be in the game: set up, start the server,
 // prepare the game folder and open EverQuest.
 func (l *Launcher) Play(ctx context.Context) error {
-	return l.Do(ctx, "Starting "+l.world().Name, l.play)
+	return l.Do(ctx, "Starting "+l.world().Name, func(ctx context.Context) error { return l.play(ctx, nil) })
 }
 
-func (l *Launcher) play(ctx context.Context) error {
+// play calls up, unless it is nil, when the server is up and before the game
+// opens.
+func (l *Launcher) play(ctx context.Context, up func(context.Context) error) error {
 	if err := l.ensureClientDir(); err != nil {
 		return err
 	}
@@ -157,6 +159,11 @@ func (l *Launcher) play(ctx context.Context) error {
 		}
 	} else if err := l.prepareClientProgram(ctx); err != nil {
 		return err
+	}
+	if up != nil {
+		if err := up(ctx); err != nil {
+			return err
+		}
 	}
 	if err := l.prepareClientData(ctx, false); err != nil {
 		return err

@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/Russianranger/multieq_x86/internal/app"
@@ -140,6 +142,7 @@ type playUI struct {
 	dialogs   *desktop.Dialogs // nil without a screen
 	window    *desktop.Progress
 	cancelled chan struct{}
+	once      sync.Once // closes cancelled
 }
 
 func newPlayUI() *playUI {
@@ -153,7 +156,7 @@ func (u *playUI) Show(text string, percent int) {
 		u.window = u.dialogs.Progress("MultiEQ")
 		go func(w *desktop.Progress) {
 			<-w.Cancelled()
-			close(u.cancelled)
+			u.once.Do(func() { close(u.cancelled) })
 		}(u.window)
 	}
 	u.window.Show(text, percent)
@@ -170,7 +173,7 @@ func (u *playUI) Cancelled() <-chan struct{} { return u.cancelled }
 
 var errNoDialogs = errors.New("open MultiEQ in Desktop Mode once and choose the EverQuest folder there")
 
-func (u *playUI) PickClient(ctx context.Context, need string, found []string) (string, error) {
+func (u *playUI) PickClient(ctx context.Context, need, why string, found []string) (string, error) {
 	u.Hide()
 	if u.dialogs == nil {
 		if len(found) == 1 {
@@ -179,9 +182,13 @@ func (u *playUI) PickClient(ctx context.Context, need string, found []string) (s
 		return "", errNoDialogs
 	}
 	title := "Choose your EverQuest folder"
+	text := "This world needs " + need + ". MultiEQ backs up every file it changes there."
+	if why != "" {
+		text = strings.TrimSuffix(why, ".") + ".\n\n" + text
+	}
 	if len(found) > 0 {
 		options := append(append([]string(nil), found...), "Another folder…")
-		i, err := u.dialogs.Choose(ctx, title, "MultiEQ needs "+need+".\nEvery file it changes there is backed up first.", options)
+		i, err := u.dialogs.Choose(ctx, title, text, options)
 		if err != nil {
 			return "", err
 		}
@@ -189,7 +196,7 @@ func (u *playUI) PickClient(ctx context.Context, need string, found []string) (s
 			return found[i], nil
 		}
 	} else {
-		u.dialogs.Info(title, "MultiEQ needs "+need+".\n\nChoose the folder with eqgame.exe next. Every file MultiEQ changes there is backed up first.")
+		u.dialogs.Info(title, text+"\n\nNext, choose the folder that has eqgame.exe in it.")
 	}
 	return u.dialogs.PickFolder(ctx, title, "")
 }
@@ -202,7 +209,7 @@ func (u *playUI) Login(ctx context.Context, world, why string) (string, string, 
 	}
 	text := "Choose the name and password you will sign in with at the " + world + " login screen. They stay on this computer."
 	if why != "" {
-		text = why + ".\n\n" + text
+		text = strings.TrimSuffix(why, ".") + ".\n\n" + text
 	}
 	return u.dialogs.Login(ctx, world+" account", text)
 }

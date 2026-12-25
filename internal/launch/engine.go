@@ -470,6 +470,6 @@ func (l *Launcher) Launch(ctx context.Context, opts Options) error {
 	}
 	return l.Do(ctx, "Starting "+l.world().Name, func(ctx context.Context) error {
 		l.opts = opts
-		return l.play(ctx)
+		return l.play(ctx, nil)
 	})
 }

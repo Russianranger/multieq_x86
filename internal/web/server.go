@@ -217,6 +217,14 @@ func (s *Server) SwitchWorld(ctx context.Context, id string) error {
 		return err
 	}
 	old.StopServers(ctx) // a database that is open for an editor
+	// The window is one: it keeps its look.
+	prefs, was := l.UIPrefs(), old.UIPrefs()
+	if prefs.Theme != was.Theme || prefs.View != was.View {
+		prefs.Theme, prefs.View = was.Theme, was.View
+		if err := l.SetUIPrefs(prefs); err != nil {
+			old.Logf("Could not keep the look of the window: %v", err)
+		}
+	}
 	info.System, info.Deck, info.Picker = s.Info.System, s.Info.Deck, s.Info.Picker
 	s.adopt(l)
 	old.OnChange(nil)

@@ -22,7 +22,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,6 +34,14 @@ type Client struct {
 	Port  int
 	Token string
 }
+
+// Refused is an answer of the keeper that says no.
+type Refused struct {
+	Status  int // of HTTP
+	Message string
+}
+
+func (e *Refused) Error() string { return e.Message }
 
 func (c *Client) url(path string) string { return fmt.Sprintf("http://127.0.0.1:%d%s", c.Port, path) }
 
@@ -66,10 +73,10 @@ func (c *Client) Call(ctx context.Context, method, path string, body, out any) e
 		var e struct {
 			Error string `json:"error"`
 		}
-		if json.Unmarshal(data, &e) == nil && e.Error != "" {
-			return errors.New(e.Error)
+		if json.Unmarshal(data, &e) != nil || e.Error == "" {
+			e.Error = "the launcher answered " + res.Status
 		}
-		return fmt.Errorf("the launcher answered %s", res.Status)
+		return &Refused{Status: res.StatusCode, Message: e.Error}
 	}
 	if out == nil {
 		return nil
@@ -135,7 +142,7 @@ type state struct {
 			Name       string `json:"name"`
 			ClientName string `json:"clientName"`
 			ClientNeed string `json:"clientNeed"`
-			OwnLogins  bool   `json:"ownLogins"`
+			NeedsLogin bool   `json:"needsLogin"`
 		} `json:"world"`
 		Server struct {
 			State string `json:"state"`
@@ -149,12 +156,6 @@ type state struct {
 		Settings struct {
 			StopWithGame bool `json:"stopWithGame"`
 		} `json:"settings"`
-		Database struct {
-			State string `json:"state"`
-		} `json:"database"`
-		Players *struct {
-			Logins int `json:"logins"`
-		} `json:"players"`
 	} `json:"snapshot"`
 	Activity activity `json:"activity"`
 	Result   *result  `json:"result"`

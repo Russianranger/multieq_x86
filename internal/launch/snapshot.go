@@ -39,17 +39,21 @@ type Snapshot struct {
 type WorldView struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
+	About      string `json:"about"`
 	Client     string `json:"client"`     // "rof2" or "takp"
 	ClientName string `json:"clientName"` // "Rain of Fear 2"
 	ClientNeed string `json:"clientNeed"` // "the Rain of Fear 2 client (built …)"
-	// OwnLogins is set when the launcher makes the accounts to sign in with.
-	OwnLogins bool `json:"ownLogins"`
+	// OwnLogins is set when the launcher makes the accounts to sign in with;
+	// NeedsLogin while there is none yet.
+	OwnLogins  bool `json:"ownLogins"`
+	NeedsLogin bool `json:"needsLogin"`
 }
 
 // PackView describes the installed and the newest server pack.
 type PackView struct {
 	Installed string     `json:"installed"`
 	CreatedAt string     `json:"createdAt"`
+	Repo      string     `json:"repo"` // the source it was built from
 	Commit    string     `json:"commit"`
 	Channel   string     `json:"channel"`
 	Complete  bool       `json:"complete"`
@@ -138,7 +142,7 @@ type FixesView struct {
 func (l *Launcher) Snapshot() Snapshot {
 	w := l.world()
 	s := Snapshot{Profile: w.ID, DataDir: l.Paths.Data, Busy: l.Busy(),
-		World: WorldView{ID: w.ID, Name: w.Name, Client: w.Client.ID, ClientName: w.Client.Name, ClientNeed: w.Client.Describe, OwnLogins: w.Server.OwnLogins}}
+		World: WorldView{ID: w.ID, Name: w.Name, About: w.About, Client: w.Client.ID, ClientName: w.Client.Name, ClientNeed: w.Client.Describe, OwnLogins: w.Server.OwnLogins}}
 	if free, err := procs.FreeSpace(l.Paths.Data); err == nil {
 		s.FreeBytes = free
 	} else if free, err := procs.FreeSpace(filepath.Dir(l.Paths.Data)); err == nil {
@@ -148,9 +152,10 @@ func (l *Launcher) Snapshot() Snapshot {
 	if err != nil {
 		in = &state.Installed{Components: map[string]state.InstalledComponent{}}
 	}
+	s.World.NeedsLogin = l.needsLogin(in.DatabaseImported)
 	m := l.InstalledPack()
 	if m != nil {
-		s.Pack = PackView{Installed: m.Version, CreatedAt: m.CreatedAt, Commit: m.Source.Commit, Channel: m.Channel}
+		s.Pack = PackView{Installed: m.Version, CreatedAt: m.CreatedAt, Repo: m.Source.Repo, Commit: m.Source.Commit, Channel: m.Channel}
 		for _, c := range m.Components {
 			if c.ID != pack.CompDatabase && !c.Optional {
 				s.Pack.Size += c.Size

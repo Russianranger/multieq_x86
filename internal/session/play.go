@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -20,8 +21,10 @@ type UI interface {
 	Hide()
 	// Cancelled is closed when the player closes the window.
 	Cancelled() <-chan struct{}
-	// PickClient asks for the game folder. found are folders that fit.
-	PickClient(ctx context.Context, need string, found []string) (string, error)
+	// PickClient asks for the game folder. need names the client the world is
+	// made for, why says what was wrong with the last choice, and found are
+	// folders that fit.
+	PickClient(ctx context.Context, need, why string, found []string) (string, error)
 	// Login asks for a new account; why says what was wrong with the last one.
 	Login(ctx context.Context, world, why string) (name, password string, err error)
 }
@@ -129,9 +132,8 @@ func (r *runner) chooseClient(ctx context.Context) error {
 			found = append(found, f.Dir)
 		}
 	}
-	need := r.state.Snapshot.World.ClientNeed
-	for {
-		dir, err := r.UI.PickClient(ctx, need, found)
+	for why := ""; ; {
+		dir, err := r.UI.PickClient(ctx, r.state.Snapshot.World.ClientNeed, why, found)
 		if err != nil {
 			return err
 		}
@@ -142,66 +144,51 @@ func (r *runner) chooseClient(ctx context.Context) error {
 		if err == nil {
 			return r.refresh(ctx)
 		}
-		need = err.Error() + ".\n\nThis world needs " + r.state.Snapshot.World.ClientNeed
-	}
-}
-
-// open starts the world and the game. A world whose accounts the launcher
-// makes gets its first one in between.
-func (r *runner) open(ctx context.Context) error {
-	s := r.state.Snapshot
-	if s.World.OwnLogins && (s.Players == nil || s.Players.Logins == 0) {
-		if s.Server.State != launch.Running {
-			// The game folder is looked at first: a problem with it shows in
-			// seconds, not after the download.
-			if err := r.task(ctx, "/api/client/prepare"); err != nil {
-				return err
-			}
-			if err := r.task(ctx, "/api/server/start"); err != nil {
-				return err
-			}
-		}
-		if err := r.refresh(ctx); err != nil {
-			return err
-		}
-		if p := r.state.Snapshot.Players; p != nil && p.Logins == 0 {
-			if err := r.makeLogin(ctx); err != nil {
-				return err
-			}
-		}
-		return r.task(ctx, "/api/client/start")
-	}
-	if s.Server.State == launch.Running {
-		return r.task(ctx, "/api/client/start")
-	}
-	return r.task(ctx, "/api/play")
-}
-
-func (r *runner) makeLogin(ctx context.Context) error {
-	why := ""
-	for {
-		name, password, err := r.UI.Login(ctx, r.state.Snapshot.World.Name, why)
-		if errors.Is(err, ErrNoDialog) {
-			return nil // the login server makes the account at the first try
-		}
-		if err != nil {
-			return err
-		}
-		if name == "" && password == "" {
-			return ErrStopped
-		}
-		err = r.Client.Call(ctx, "POST", "/api/players/login", map[string]any{"name": name, "password": password}, nil)
-		if err == nil {
-			return nil
-		}
 		why = err.Error()
+	}
+}
+
+type login struct {
+	Name     string `json:"name"`
+	Password string `json:"password"`
+}
+
+// open starts the world and the game. The first account is asked for before
+// the world starts, which takes minutes the first time.
+func (r *runner) open(ctx context.Context) error {
+	if r.state.Snapshot.Server.State == launch.Running && !r.state.Snapshot.World.NeedsLogin {
+		return r.task(ctx, "/api/client/start", struct{}{})
+	}
+	var req struct {
+		Login *login `json:"login,omitempty"`
+	}
+	for why := ""; ; {
+		if r.state.Snapshot.World.NeedsLogin {
+			name, password, err := r.UI.Login(ctx, r.state.Snapshot.World.Name, why)
+			switch {
+			case errors.Is(err, ErrNoDialog): // the login server makes it at the first try
+			case err != nil:
+				return err
+			case name == "" && password == "":
+				return ErrStopped
+			default:
+				req.Login = &login{name, password}
+			}
+		}
+		err := r.task(ctx, "/api/play", req)
+		var no *Refused
+		if req.Login != nil && errors.As(err, &no) && no.Status == http.StatusBadRequest {
+			why = no.Message
+			continue
+		}
+		return err
 	}
 }
 
 // task runs one of the keeper's tasks to its end, showing its steps and
 // opening the game when it asks for that.
-func (r *runner) task(ctx context.Context, path string) error {
-	if err := r.Client.Call(ctx, "POST", path, map[string]bool{}, nil); err != nil {
+func (r *runner) task(ctx context.Context, path string, req any) error {
+	if err := r.Client.Call(ctx, "POST", path, req, nil); err != nil {
 		return err
 	}
 	cancelled := r.UI.Cancelled()

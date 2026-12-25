@@ -14,15 +14,16 @@ import (
 type World struct {
 	ID     string // its folder under worlds\, "triptych"
 	Name   string // "Triptych"
+	About  string // a few words for the world switch
 	Server *eqemu.Server
 	Client *eqclient.Kind
 }
 
 var (
 	// Triptych is Triptych Triumvirate (TRASC Custom on Android).
-	Triptych = &World{ID: pack.Triptych, Name: "Triptych", Server: eqemu.Triptych, Client: eqclient.RoF2}
+	Triptych = &World{ID: pack.Triptych, Name: "Triptych", About: "TRASC Custom", Server: eqemu.Triptych, Client: eqclient.RoF2}
 	// TAKP is The Al'Kabor Project's server, Planes of Power era.
-	TAKP = &World{ID: pack.TAKP, Name: "TAKP", Server: eqemu.TAKP, Client: eqclient.TAKP}
+	TAKP = &World{ID: pack.TAKP, Name: "TAKP", About: "The Al'Kabor Project, Planes of Power era", Server: eqemu.TAKP, Client: eqclient.TAKP}
 	// Worlds lists them all; the first is the one a new install starts with.
 	Worlds = []*World{Triptych, TAKP}
 )

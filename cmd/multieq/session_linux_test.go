@@ -338,6 +338,60 @@ func TestPlayTellsWhatIsWrong(t *testing.T) {
 	}
 }
 
+// The first time from Steam, with nothing chosen yet: the player picks the game
+// folder and makes an account in the system's dialogs, and gets another try
+// when either is wrong.
+func TestFirstTimeFromSteam(t *testing.T) {
+	d := newDeck(t)
+	s := state.NewSettings("takp")
+	s.DBPort = launchtest.FreePort(t)
+	if err := state.SaveJSON(filepath.Join(d.root, "worlds", "takp", "settings.json"), s); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(d.home, "Games", "Another EverQuest")
+	d.write(filepath.Join(other, "eqgame.exe"), "not the TAKP client", 0o644)
+	// A stand-in zenity notes its texts and answers: another folder, one that
+	// does not fit, then the one that was found; a bad name, then a good one.
+	bin := filepath.Join(d.home, "bin")
+	d.write(filepath.Join(bin, "zenity"), `#!/bin/sh
+turn() { n=$(cat "$HOME/$1.turn" 2>/dev/null || echo 0); echo $((n+1)) > "$HOME/$1.turn"; }
+case "$1" in
+--progress) exec cat > /dev/null ;;
+--list) printf '%s\n' "$@" >> "$HOME/dialogs"; turn list; [ "$n" = 0 ] && echo 1 || echo 0 ;;
+--file-selection) echo "$HOME/Games/Another EverQuest" ;;
+--forms) printf '%s\n' "$@" >> "$HOME/dialogs"; turn forms; [ "$n" = 0 ] && printf 'row an\037secret\n' || printf 'rowan\037secret\n' ;;
+*) printf 'unexpected: %s\n' "$@" >> "$HOME/dialogs" ;;
+esac
+`, 0o755)
+	d.env = append(d.env, "DISPLAY=:77", "XDG_CURRENT_DESKTOP=gamescope", "PATH="+bin+":"+os.Getenv("PATH"))
+	d.keeper()
+	play := exec.Command(d.program, "play", "takp")
+	play.Env = d.env
+	play.Stdout, play.Stderr = &d.out, &d.out
+	if err := play.Start(); err != nil {
+		t.Fatal(err)
+	}
+	d.wait("the game", time.Minute, func() bool { return d.read("game.pid") != "" })
+	said := d.read("dialogs")
+	for _, want := range []string{"the TAKP client (v2.1 or 2.2, built December 2002)", d.game, "Another folder…",
+		other + " is not the TAKP client's: it is not a Windows program", "1 to 19 letters, digits and underscores"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("the dialogs do not say %q", want)
+		}
+	}
+	if strings.Contains(said, "unexpected") || t.Failed() {
+		t.Errorf("the dialogs:\n%s", said)
+	}
+	if log := d.log(); !strings.Contains(log, "Made the account rowan.") || strings.Contains(log+d.out.String(), "secret") {
+		t.Errorf("the account:\n%s\n%s", log, d.out.String())
+	}
+	d.write(filepath.Join(d.home, "leave"), "", 0o644)
+	if err := play.Wait(); err != nil {
+		t.Errorf("play ended with %v\n%s", err, d.out.String())
+	}
+	d.saved()
+}
+
 func contains(list []int, v int) bool {
 	for _, x := range list {
 		if x == v {
