@@ -103,21 +103,17 @@ func (l *Launcher) Protons() []steam.Tool {
 	return nil
 }
 
-// prepareRunner makes sure the game can be started before anything else is
-// done: on Linux that Steam has a Proton, and that the DirectX files the game
-// needs are in its folder.
-func (l *Launcher) prepareRunner(ctx context.Context) error {
+// CheckGame reports why the game could not be opened on this computer, or nil:
+// on Linux it needs Steam and a Proton. It is asked before the server starts,
+// so the player does not wait for that first.
+func (l *Launcher) CheckGame() error {
 	if !l.usesProton() {
 		return nil
 	}
-	dir := l.Settings.ClientDir
-	if _, err := l.gameStart(dir); err != nil {
+	if _, err := l.gameStart(l.ClientDir()); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(l.Paths.Proton(), 0o755); err != nil {
-		return err
-	}
-	return l.prepareDirectX(ctx, dir)
+	return os.MkdirAll(l.Paths.Proton(), 0o755)
 }
 
 // prepareDirectX puts Microsoft's D3DX files beside eqgame.exe, where the game
@@ -125,6 +121,9 @@ func (l *Launcher) prepareRunner(ctx context.Context) error {
 // not move or show, so a failed download is a warning: the player may be
 // offline.
 func (l *Launcher) prepareDirectX(ctx context.Context, dir string) error {
+	if !l.usesProton() {
+		return nil
+	}
 	need := []string{}
 	for _, name := range l.world().Client.DirectX {
 		if !eqclient.Has(dir, name) {

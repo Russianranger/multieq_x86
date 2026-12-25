@@ -432,6 +432,9 @@ func console(port string) {
 				}
 				if strings.TrimSpace(line) == "worldshutdown now" && os.Getenv("FAKE_WORLD_STUCK") == "" {
 					fmt.Println("World is shutting down (fake)")
+					if d, err := time.ParseDuration(os.Getenv("FAKE_ZONE_LINGER")); err == nil {
+						time.Sleep(d) // zones that take their time to save
+					}
 					os.WriteFile("fake-clean-shutdown", nil, 0o644)
 					c.Close()
 					os.Exit(0)

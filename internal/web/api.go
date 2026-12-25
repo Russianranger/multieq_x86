@@ -68,8 +68,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
 		})
 	}
-	none := func(f func(context.Context) error, msg string) func(context.Context, []byte) (string, error) {
-		return func(ctx context.Context, _ []byte) (string, error) { return msg, f(ctx) }
+	// f is a method of the launcher; which launcher is looked up at each call,
+	// since the window can switch worlds.
+	none := func(f func(*launch.Launcher, context.Context) error, msg string) func(context.Context, []byte) (string, error) {
+		return func(ctx context.Context, _ []byte) (string, error) { return msg, f(s.L(), ctx) }
 	}
 	task("/api/play", "Play", func(ctx context.Context, _ []byte) (string, error) {
 		if s.L().ClientDir() == "" {
@@ -80,7 +82,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return "EverQuest is opening. " + s.L().LoginAdvice(), nil
 	})
-	task("/api/server/start", "Start server", none(s.L().StartServer, "The server is running."))
+	task("/api/server/start", "Start server", none((*launch.Launcher).StartServer, "The server is running."))
 	// Stop, restart and update refuse while EverQuest is open unless the
 	// window asked the player first and sends force.
 	task("/api/server/stop", "Stop server", func(ctx context.Context, body []byte) (string, error) {
@@ -91,16 +93,16 @@ func (s *Server) routes(mux *http.ServeMux) {
 		rep, err := s.L().Restart(ctx, forced(body))
 		return stopped(rep, err, "The server restarted.")
 	})
-	task("/api/client/start", "Start the game", none(s.L().StartClient, "EverQuest is starting."))
-	task("/api/client/prepare", "Prepare the game folder", none(s.L().PrepareClient, "The game folder is ready."))
+	task("/api/client/start", "Start the game", none((*launch.Launcher).StartClient, "EverQuest is starting."))
+	task("/api/client/prepare", "Prepare the game folder", none((*launch.Launcher).PrepareClient, "The game folder is ready."))
 	task("/api/client/restore", "Restore the game files", func(context.Context, []byte) (string, error) {
 		return s.L().RestoreClient()
 	})
-	task("/api/client/carddata", "Copy card data", none(s.L().CopyCardData, "The Legends of Norrath card data was copied to the server."))
+	task("/api/client/carddata", "Copy card data", none((*launch.Launcher).CopyCardData, "The Legends of Norrath card data was copied to the server."))
 	task("/api/update/install", "Install the update", func(ctx context.Context, body []byte) (string, error) {
 		return "The newest server files are installed.", s.L().InstallUpdate(ctx, forced(body))
 	})
-	task("/api/world/new", "Start a new world", none(s.L().StartNewWorld, "The next start loads a new starter world."))
+	task("/api/world/new", "Start a new world", none((*launch.Launcher).StartNewWorld, "The next start loads a new starter world."))
 	task("/api/pack/install", "Install the server files", func(ctx context.Context, body []byte) (string, error) {
 		var req struct{ Full bool }
 		json.Unmarshal(body, &req)
@@ -109,8 +111,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return "The server files are installed.", s.L().InstallPack(ctx, false)
 	})
-	task("/api/db/open", "Open the database", none(s.L().OpenDatabase, "The database is running for maintenance; it stops by itself when it is not used."))
-	task("/api/db/close", "Stop the database", none(s.L().CloseDatabase, "The database is stopped."))
+	task("/api/db/open", "Open the database", none((*launch.Launcher).OpenDatabase, "The database is running for maintenance; it stops by itself when it is not used."))
+	task("/api/db/close", "Stop the database", none((*launch.Launcher).CloseDatabase, "The database is stopped."))
 	task("/api/backups/now", "Back up now", func(ctx context.Context, _ []byte) (string, error) {
 		name, err := s.L().BackupNow(ctx)
 		return "Saved " + name + ".", err
@@ -132,9 +134,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return "Imported. Start the server to use it.", s.L().ImportDatabaseFile(ctx, req.Path, req.Replace)
 	})
-	task("/api/repair/shared-memory", "Rebuild shared memory", none(s.L().RebuildSharedMemory, "Shared memory was rebuilt."))
-	task("/api/repair/migrations", "Run database updates", none(s.L().RerunDatabaseUpdates, "The database updates ran."))
-	task("/api/repair/leftovers", "Close leftover programs", none(s.L().CloseLeftovers, "Leftover server programs were closed."))
+	task("/api/repair/shared-memory", "Rebuild shared memory", none((*launch.Launcher).RebuildSharedMemory, "Shared memory was rebuilt."))
+	task("/api/repair/migrations", "Run database updates", none((*launch.Launcher).RerunDatabaseUpdates, "The database updates ran."))
+	task("/api/repair/leftovers", "Close leftover programs", none((*launch.Launcher).CloseLeftovers, "Leftover server programs were closed."))
 	task("/api/repair/nektulos", "Nektulos map fix", func(ctx context.Context, body []byte) (string, error) {
 		var req struct{ Apply bool }
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -147,7 +149,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return msg, s.L().NektulosFix(ctx, req.Apply)
 	})
 
-	task("/api/addon/fetch", "Get the add-on source", none(s.L().FetchAddonSource, "The client add-on source is ready; choose your switches and build."))
+	task("/api/addon/fetch", "Get the add-on source", none((*launch.Launcher).FetchAddonSource, "The client add-on source is ready; choose your switches and build."))
 	task("/api/addon/build", "Build the client add-on", func(ctx context.Context, body []byte) (string, error) {
 		var req struct {
 			AcceptLicense bool `json:"acceptLicense"`
@@ -167,7 +169,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		return msg + ". It goes into the game folder at the next Play.", nil
 	})
-	task("/api/addon/server", "Use the server's add-on", none(s.L().UseServerAddon, "The game folder has the server's client add-on again."))
+	task("/api/addon/server", "Use the server's add-on", none((*launch.Launcher).UseServerAddon, "The game folder has the server's client add-on again."))
 	task("/api/app/update", "Update MultiEQ", func(ctx context.Context, _ []byte) (string, error) { return s.updateApp(ctx) })
 
 	// Quick calls answer directly.
@@ -190,6 +192,16 @@ func (s *Server) routes(mux *http.ServeMux) {
 		start := s.L().ClientDir()
 		dir, err := s.PickFolder(r.Context(), "Choose the folder with eqgame.exe ("+s.L().Snapshot().World.ClientName+")", start)
 		reply(w, map[string]string{"dir": dir}, err)
+	})
+	mux.HandleFunc("POST /api/steam/add", func(w http.ResponseWriter, r *http.Request) {
+		if s.AddToSteam == nil {
+			writeError(w, http.StatusNotImplemented, errors.New("only the Linux launcher adds itself to Steam"))
+			return
+		}
+		reply(w, map[string]bool{"ok": true}, s.AddToSteam(s.L().Snapshot().World.ID))
+	})
+	mux.HandleFunc("GET /api/client/check", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, map[string]bool{"ok": true}, s.L().CheckGame())
 	})
 	mux.HandleFunc("GET /api/worlds", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"worlds": s.worlds()})

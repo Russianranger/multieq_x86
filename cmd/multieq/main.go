@@ -3,6 +3,10 @@
 // database once nobody is playing, and ends the launcher. Starting MultiEQ
 // again while it runs just opens the window again.
 //
+// On Linux the program is called multieq and is two: a keeper that does the
+// work without a window, and what the player starts, which opens the window on
+// it or plays a world from Steam (see main_linux.go and internal/session).
+//
 // Build for Windows with -ldflags "-H=windowsgui".
 //
 //	MultiEQ.exe              open the launcher
@@ -30,6 +34,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/app"
 	"github.com/Russianranger/multieq_x86/internal/buildinfo"
 	"github.com/Russianranger/multieq_x86/internal/desktop"
+	"github.com/Russianranger/multieq_x86/internal/launch"
 	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/selfupdate"
 	"github.com/Russianranger/multieq_x86/internal/web"
@@ -51,7 +56,11 @@ func main() {
 			procs.WaitExit(pid, time.Minute)
 		}
 	}
-	if err := run(); err != nil {
+	handled, err := platformMain(os.Args[1:])
+	if !handled {
+		err = run(context.Background(), true)
+	}
+	if err != nil {
 		desktop.Alert("MultiEQ", err.Error())
 		os.Exit(1)
 	}
@@ -64,7 +73,10 @@ const (
 	giveUpWindow = 10 * time.Minute // nobody ever opened it: stop
 )
 
-func run() error {
+// run is the launcher. With window, it opens its window and lives as long as
+// that; without, it is a keeper: others connect to it, and it ends when they
+// are gone. When ctx ends it stops the server and ends.
+func run(ctx context.Context, window bool) error {
 	// Without the job object, leftovers are still cleaned up at the next start.
 	_ = procs.Init()
 	l, in, err := app.Load(app.Options{})
@@ -77,10 +89,17 @@ func run() error {
 	}
 	runFile := in.RunFile()
 	if r, ok := desktop.Existing(runFile); ok {
+		if !window {
+			return nil // there is a keeper already
+		}
 		_, err := desktop.OpenWindow(r.URL(), in.UIProfile())
 		return err
 	}
-	if !desktop.Lock(lockName(in.World)) {
+	if !window {
+		if !waitForTurn(ctx, in, runFile) {
+			return nil
+		}
+	} else if !desktop.Lock(lockName(in.LockFolder())) {
 		// Another copy is starting right now: wait for its window address.
 		for i := 0; i < 60; i++ {
 			time.Sleep(500 * time.Millisecond)
@@ -92,8 +111,25 @@ func run() error {
 		return errors.New("MultiEQ is already starting. If no window appears, restart the PC and try again")
 	}
 
-	s := web.New(l, web.Info{Version: buildinfo.Version, Root: in.Root, World: in.World, Portable: in.Portable}, web.NewToken())
+	describe := func(in *app.Install) web.Info {
+		return web.Info{Version: buildinfo.Version, Root: in.Root, World: in.World, Portable: in.Portable}
+	}
+	s := web.New(l, describe(in), web.NewToken())
 	s.Open = desktop.OpenFolder
+	if in.Root != "" {
+		s.Load = func(world string) (*launch.Launcher, web.Info, error) {
+			next := in.ForWorld(world)
+			l, err := next.Launcher()
+			if err != nil {
+				return nil, web.Info{}, err
+			}
+			if err := next.Remember(); err != nil {
+				l.Logf("Could not remember the world: %v", err)
+			}
+			return l, describe(next), nil
+		}
+	}
+	setUpWindow(s)
 	s.Updater = app.Updater(l.Settings)
 	s.Relaunch = func(exe string) error { return procs.StartDetached(exe, "-restart-after", strconv.Itoa(os.Getpid())) }
 	if s.Updater.Exe != "" {
@@ -113,11 +149,14 @@ func run() error {
 		l.Logf("Could not record the window address (%v); starting MultiEQ again will not find this window.", err)
 	}
 	defer desktop.RemoveRunFile(runFile, os.Getpid())
-	browser, err := desktop.OpenWindow(s.URL(), in.UIProfile())
-	if err != nil {
-		l.Logf("Could not open the window: %v. Open %s in a browser.", err, strings.SplitN(s.URL(), "#", 2)[0])
-	} else if browser == "" {
-		l.Logf("Microsoft Edge was not found; the launcher opened in the default browser.")
+	browser := ""
+	if window {
+		browser, err = desktop.OpenWindow(s.URL(), in.UIProfile())
+		if err != nil {
+			l.Logf("Could not open the window: %v. Open %s in a browser.", err, strings.SplitN(s.URL(), "#", 2)[0])
+		} else if browser == "" {
+			l.Logf("Microsoft Edge was not found; the launcher opened in the default browser.")
+		}
 	}
 
 	// Look for a newer server pack once, for the Play page; starting the
@@ -125,21 +164,33 @@ func run() error {
 	go s.L().CheckForUpdate(context.Background())
 	go s.CheckAppUpdate(context.Background())
 
-	watch(s, browser)
+	watch(ctx, s, browser)
 
-	// Closing: the window is gone and nobody is playing, or an update
-	// handed over to the new MultiEQ.exe.
+	// Closing: the window is gone and nobody is playing, an update handed
+	// over to the new MultiEQ.exe, or the system told the launcher to end.
 	desktop.RemoveRunFile(runFile, os.Getpid())
 	if s.Restarting() {
 		time.Sleep(2 * time.Second) // let the window show that it is restarting
 	}
+	asked := ctx.Err() != nil
+	if asked {
+		s.L().Logf("MultiEQ was told to end.")
+		// A task that is running, such as a stop that has begun, ends first.
+		for deadline := time.Now().Add(100 * time.Second); s.Busy() && time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+			s.CancelTask() // steps that must finish are not interrupted
+		}
+	}
 	s.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	stop, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if s.L().ServersRunning() {
-		s.L().Logf("The launcher window was closed; stopping the server.")
+		if asked {
+			s.L().Logf("Saving the world and stopping the server.")
+		} else {
+			s.L().Logf("The launcher window was closed; stopping the server.")
+		}
 	}
-	s.L().StopServers(ctx) // the database stops with the server
+	s.L().StopServers(stop) // the database stops with the server
 	s.L().Close()
 	shut, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel2()
@@ -148,12 +199,17 @@ func run() error {
 }
 
 // watch returns when the launcher should end: its window has been closed (or
-// never opened), no game is running, and no task is in progress.
-func watch(s *web.Server, browser string) {
+// never opened), no game is running, and no task is in progress; or when ctx
+// ends.
+func watch(ctx context.Context, s *web.Server, browser string) {
 	start := time.Now()
 	fallback := false
 	for {
-		time.Sleep(time.Second)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
 		if s.Restarting() {
 			return
 		}
@@ -183,6 +239,23 @@ func watch(s *web.Server, browser string) {
 		}
 		return
 	}
+}
+
+// waitForTurn takes the lock for a keeper. The last one may still be saving
+// its world; it reports false when another keeper got ahead and answers.
+func waitForTurn(ctx context.Context, in *app.Install, runFile string) bool {
+	name := lockName(in.LockFolder())
+	for !desktop.Lock(name) {
+		if _, ok := desktop.Existing(runFile); ok {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return true
 }
 
 // lockName is a stable name for the world folder.

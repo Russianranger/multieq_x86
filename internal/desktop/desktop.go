@@ -1,7 +1,8 @@
 // Package desktop shows the launcher window and keeps one launcher per
 // MultiEQ folder. The window is the launcher's web page in a Microsoft Edge
 // app window (no tabs or address bar) with a browser profile of its own; when
-// Edge is missing, Chrome is tried, then the default browser.
+// Edge is missing, Chrome is tried, then the default browser. On Linux any
+// browser made from Chromium does.
 package desktop
 
 import (
@@ -119,6 +120,8 @@ func skipFirstRun(profile string) {
 type Browser struct {
 	Name string
 	Path string
+	// OwnProfile: it cannot use a profile folder of the launcher's choosing.
+	OwnProfile bool
 }
 
 // OpenWindow shows url in an app window with its own profile, or in the
@@ -126,8 +129,12 @@ type Browser struct {
 // browser it used ("" for the default browser).
 func OpenWindow(url, profile string) (string, error) {
 	if b, ok := FindBrowser(); ok {
-		skipFirstRun(profile)
-		cmd := exec.Command(b.Path, WindowArgs(url, profile, false)...)
+		args := []string{"--app=" + url}
+		if !b.OwnProfile {
+			skipFirstRun(profile)
+			args = WindowArgs(url, profile, false)
+		}
+		cmd := exec.Command(b.Path, args...)
 		prepare(cmd)
 		if err := cmd.Start(); err == nil {
 			go cmd.Wait()

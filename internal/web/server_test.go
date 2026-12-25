@@ -26,6 +26,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/launch/launchtest"
 	"github.com/Russianranger/multieq_x86/internal/selfupdate"
 	"github.com/Russianranger/multieq_x86/internal/selfupdate/selfupdatetest"
+	"github.com/Russianranger/multieq_x86/internal/spellbook/spellbooktest"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 

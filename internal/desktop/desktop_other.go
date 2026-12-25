@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package desktop
 
@@ -8,7 +8,7 @@ import (
 	"os/exec"
 )
 
-// FindBrowser looks for Chrome or Chromium (development on Linux and macOS).
+// FindBrowser looks for Chrome or Chromium (development on macOS).
 func FindBrowser() (Browser, bool) {
 	for _, name := range []string{"microsoft-edge", "google-chrome", "chromium", "chromium-browser"} {
 		if p, err := exec.LookPath(name); err == nil {
@@ -29,5 +29,5 @@ func OpenFolder(path string) error { return exec.Command("xdg-open", path).Start
 // Alert prints a problem (there is no message box here).
 func Alert(title, text string) { fmt.Fprintf(os.Stderr, "%s: %s\n", title, text) }
 
-// Lock always succeeds outside Windows.
+// Lock always succeeds here.
 func Lock(string) bool { return true }

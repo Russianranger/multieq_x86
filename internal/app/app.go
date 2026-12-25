@@ -136,6 +136,15 @@ func (in *Install) UIProfile() string { return filepath.Join(in.base(), "ui") }
 // RunFile holds the running launcher's address.
 func (in *Install) RunFile() string { return filepath.Join(in.base(), "run", "ui.json") }
 
+// LockFolder names what one launcher at a time may work on: the whole MultiEQ
+// folder, by its first world as older versions did.
+func (in *Install) LockFolder() string {
+	if in.Root == "" {
+		return in.World
+	}
+	return filepath.Join(in.Root, "worlds", launch.Worlds[0].ID)
+}
+
 // ForWorld is the same install with another world.
 func (in *Install) ForWorld(id string) *Install {
 	out := *in
@@ -219,6 +228,9 @@ func Locate(o Options) (*Install, error) {
 	in := &Install{}
 	remember := false
 	legacy := filepath.Join(cfg, "settings.json")
+	if o.Root == "" {
+		o.Root = os.Getenv("MULTIEQ_ROOT") // a folder of its own, for tests
+	}
 	switch {
 	case o.Root != "":
 		in.Root = o.Root

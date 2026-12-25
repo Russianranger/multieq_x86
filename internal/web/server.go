@@ -62,6 +62,8 @@ type Server struct {
 	// Load builds the launcher of another world, for the world switch; nil
 	// when there is only this one.
 	Load func(world string) (*launch.Launcher, Info, error)
+	// AddToSteam adds a world to the Steam library (Linux); nil elsewhere.
+	AddToSteam func(world string) error
 	// PickFolder shows the system's folder dialog; nil when there is none.
 	PickFolder func(ctx context.Context, title, start string) (string, error)
 	// Open shows a folder in Explorer; nil means it is not available.
@@ -220,6 +222,9 @@ func (s *Server) SwitchWorld(ctx context.Context, id string) error {
 	old.OnChange(nil)
 	old.Close()
 	s.mu.Lock()
+	if s.runner != nil {
+		l.SetOpenGame(s.openThroughRunner)
+	}
 	s.Info = info
 	s.result = nil
 	s.dirty = true

@@ -25,6 +25,7 @@ func newLauncher(t *testing.T, packDir, dataDir string, ui *launchtest.RecUI) *L
 	l := &Launcher{
 		Paths: Paths{Data: dataDir}, Settings: s,
 		Source: &DirSource{Dir: packDir}, UI: ui, ShutdownWait: 15 * time.Second,
+		GameCommand: func(dir string) (string, []string) { return filepath.Join(dir, "eqgame.exe"), []string{"patchme"} },
 	}
 	// A failed test must not leave stand-in servers holding the ports.
 	t.Cleanup(func() { l.StopServers(context.Background()); l.Close() })

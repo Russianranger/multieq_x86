@@ -139,6 +139,9 @@ func (l *Launcher) play(ctx context.Context) error {
 	if err := l.ensureClientDir(); err != nil {
 		return err
 	}
+	if err := l.CheckGame(); err != nil {
+		return err
+	}
 	if !l.ServersRunning() {
 		// The game folder is checked before the server starts, so a wrong
 		// folder is reported in seconds rather than after the boot.

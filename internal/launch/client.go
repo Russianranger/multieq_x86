@@ -126,7 +126,7 @@ func (l *Launcher) prepareClientProgram(ctx context.Context) error {
 	if l.world().Client == eqclient.RoF2 {
 		l.applyAddon(ctx)
 	}
-	return l.prepareRunner(ctx)
+	return l.prepareDirectX(ctx, l.Settings.ClientDir)
 }
 
 func (l *Launcher) prepareClientProgramIn(dir string) error {
@@ -323,6 +323,9 @@ func (l *Launcher) StartClient(ctx context.Context) error {
 			return errors.New("start the server first, or press Play to start both")
 		}
 		if err := l.ensureClientDir(); err != nil {
+			return err
+		}
+		if err := l.CheckGame(); err != nil {
 			return err
 		}
 		if err := l.prepareClientProgram(ctx); err != nil {
