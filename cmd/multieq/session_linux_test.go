@@ -18,6 +18,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/launch/launchtest"
 	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/session"
+	"github.com/Russianranger/multieq_x86/internal/spellbook/spellbooktest"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
@@ -342,6 +343,72 @@ func TestStartingAgainWaitsForTheLastWorld(t *testing.T) {
 	play.Wait()
 	second.Process.Signal(syscall.SIGTERM)
 	d.wait("everything to end", time.Minute, func() bool { return len(d.left()) == 0 })
+}
+
+// Exit game and Play again: at once, when the world still runs, and a moment
+// later, when it is being saved. The same world, and the other one.
+func TestPlayAgainAtOnce(t *testing.T) {
+	d := newDeck(t)
+	d.env = append(d.env, "FAKE_ZONE_LINGER=3s")
+	rof2 := filepath.Join(d.home, "Games", "RoF2")
+	exe, err := spellbooktest.SyntheticExe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchtest.WriteFile(t, filepath.Join(rof2, "eqgame.exe"), exe, 0o644)
+	for _, n := range []string{"d3dx9_30.dll", "d3dx9_35.dll", "uifiles/default/EQUI.xml"} {
+		d.write(filepath.Join(rof2, n), "a file", 0o644)
+	}
+	s := state.NewSettings("triptych")
+	s.ClientDir, s.DBPort = rof2, launchtest.FreePort(t)
+	if err := state.SaveJSON(filepath.Join(d.root, "worlds", "triptych", "settings.json"), s); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(d.root, "packs", "triptych"), os.DirFS(launchtest.MakePack(t, launchtest.BuildFake(t), "v1"))); err != nil {
+		t.Fatal(err)
+	}
+	k := d.keeper()
+	stops := func() int { return strings.Count(d.log(), "### Stopping the server") }
+	last := ""
+	for i, next := range []struct {
+		world  string
+		saving bool // the last world is being saved
+	}{{"takp", false}, {"takp", false}, {"takp", true}, {"triptych", false}, {"takp", true}} {
+		world, before := next.world, stops()
+		if next.saving {
+			d.wait("the last world to be saved", 20*time.Second, func() bool { return stops() > before })
+		}
+		play := exec.Command(d.program, "play", world)
+		play.Env, play.Stdout, play.Stderr = d.env, &d.out, &d.out
+		if err := play.Start(); err != nil {
+			t.Fatal(err)
+		}
+		ended := make(chan error, 1)
+		go func() { ended <- play.Wait() }()
+		d.wait("game "+strconv.Itoa(i+1)+" ("+world+")", time.Minute, func() bool {
+			select {
+			case err := <-ended:
+				t.Fatalf("play %s ended before the game: %v\n%s\n%s", world, err, d.out.String(), d.log())
+			default:
+			}
+			return d.read("game.pid") != last
+		})
+		last = d.read("game.pid")
+		if got := d.read("game.args"); strings.Contains(got, filepath.Join(rof2, "eqgame.exe")+" patchme") != (world == "triptych") {
+			t.Errorf("the game of %s was %q", world, got)
+		}
+		for _, pid := range append(descendants(play.Process.Pid), play.Process.Pid) {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+		<-ended
+	}
+	d.wait("everything to end", time.Minute, func() bool { return len(d.left()) == 0 })
+	// Three times TAKP, once Triptych: the second game used the first one's world.
+	ran, saved := strings.Count(d.log(), "== The server is running"), strings.Count(d.log(), "World shut the zones down cleanly.")
+	if ran != 4 || saved != ran {
+		t.Errorf("a world was started %d times and saved %d times, want 4 of each:\n%s", ran, saved, d.log())
+	}
+	k.Process.Kill()
 }
 
 // A problem before the game opens is told in words, and nothing is left.

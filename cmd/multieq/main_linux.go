@@ -132,12 +132,17 @@ func play(args []string) error {
 	ui := newPlayUI()
 	ui.Show("Starting MultiEQ", -1)
 	defer ui.Hide()
-	c, _, err := connect(ctx)
-	if err != nil {
-		ui.Hide()
-		return err
+	var err error
+	for range 3 { // a keeper that was about to end is followed by a new one
+		var c *session.Client
+		if c, _, err = connect(ctx); err != nil {
+			break
+		}
+		err = (&session.Play{Client: c, World: world, UI: ui, Env: os.Environ()}).Run(ctx)
+		if !errors.Is(err, session.ErrClosed) || ctx.Err() != nil {
+			break
+		}
 	}
-	err = (&session.Play{Client: c, World: world, UI: ui, Env: os.Environ()}).Run(ctx)
 	ui.Hide()
 	if ctx.Err() != nil || errors.Is(err, session.ErrStopped) || errors.Is(err, desktop.ErrCancelled) {
 		return nil // Steam or the player ended it; the keeper saves the world

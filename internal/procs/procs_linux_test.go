@@ -226,6 +226,17 @@ func TestAdopt(t *testing.T) {
 	if !p.Exited() || p.ExitCode() != 0 {
 		t.Fatalf("still running after Stop (exit code %d)", p.ExitCode())
 	}
+	// One that is killed is known to be gone at once: the next game may be
+	// opened right away.
+	cmd = sleeper(t, cmd.Path)
+	if p, err = Adopt("the game", cmd.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Process.Kill()
+	WaitExit(cmd.Process.Pid, 5*time.Second)
+	if !p.Exited() {
+		t.Fatal("reported running after it was killed")
+	}
 	if _, err := Adopt("the game", cmd.Process.Pid); err == nil {
 		t.Fatal("adopted a program that has ended")
 	}
@@ -256,19 +267,10 @@ func TestRemovable(t *testing.T) {
 // EndWine closes the programs of one Wine prefix and no others.
 func TestEndWine(t *testing.T) {
 	dir := t.TempDir()
-	sleep, err := os.ReadFile("/bin/sleep")
-	if err != nil {
-		t.Skip("no sleep program")
-	}
 	start := func(name, prefix string) *exec.Cmd {
 		t.Helper()
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, sleep, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		c := exec.Command(p, "60")
-		c.Args[0] = "sleep" // where one program is many, the name chooses
-		c.Env = []string{"A=B", "WINEPREFIX=" + prefix}
+		c := exec.Command(install(t, dir, name))
+		c.Env = []string{"A=B", "PROCS_HELPER=sleep", "WINEPREFIX=" + prefix}
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}

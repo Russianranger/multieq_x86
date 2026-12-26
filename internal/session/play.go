@@ -44,6 +44,9 @@ type Play struct {
 var (
 	// ErrStopped means the player closed the window before the game opened.
 	ErrStopped = errors.New("cancelled")
+	// ErrClosed means the keeper ended before the game opened: it was about to
+	// when the session began. A new one is needed.
+	ErrClosed = errors.New("MultiEQ has closed")
 	// ErrNoDialog is a UI's answer when there is no way to ask the player.
 	ErrNoDialog = errors.New("there is no way to show a dialog here")
 )
@@ -53,6 +56,7 @@ type runner struct {
 	*Play
 	events <-chan Event
 	last   int64         // the newest result seen
+	mine   int64         // the number the result of this session's task will have
 	games  []*procs.Proc // the game's windows, oldest first
 	log    string        // where the game's output goes
 	opened time.Time
@@ -77,12 +81,12 @@ func (p *Play) Run(ctx context.Context) error {
 	defer cancel()
 	events, err := p.Client.Events(ctx)
 	if err != nil {
-		return fmt.Errorf("could not reach MultiEQ: %w", err)
+		return fmt.Errorf("%w (%v)", ErrClosed, err)
 	}
 	r := &runner{Play: p, events: events}
 	defer p.UI.Hide()
 	if r.state, err = p.Client.state(ctx); err != nil {
-		return err
+		return fmt.Errorf("%w (%v)", ErrClosed, err)
 	}
 	if r.state.Result != nil {
 		r.last = r.state.Result.Seq
@@ -109,10 +113,42 @@ func (r *runner) chooseWorld(ctx context.Context) error {
 	if r.World == "" || r.state.Snapshot.World.ID == r.World {
 		return nil
 	}
-	if err := r.Client.Call(ctx, "POST", "/api/world/select", map[string]string{"id": r.World}, nil); err != nil {
+	// Both worlds use the same ports. The other one still runs when its game
+	// was left a moment ago. One that is being played stays: the answer to the
+	// request below says so.
+	if s := r.state.Snapshot; s.Server.State != launch.Stopped && s.Client.Running == 0 {
+		if err := r.task(ctx, "/api/server/stop", struct{}{}); err != nil {
+			return err
+		}
+	}
+	if err := r.ask(ctx, "/api/world/select", map[string]string{"id": r.World}); err != nil {
 		return err
 	}
 	return r.refresh(ctx)
+}
+
+// ask sends a request, and waits for its turn while the keeper is busy: it may
+// still be saving the world the player has just left.
+func (r *runner) ask(ctx context.Context, path string, req any) error {
+	for deadline := time.Now().Add(saveLimit); ; {
+		var started struct {
+			Seq int64 `json:"seq"`
+		}
+		err := r.Client.Call(ctx, "POST", path, req, &started)
+		r.mine = started.Seq
+		var no *Refused
+		if !errors.As(err, &no) || no.Status != http.StatusConflict || time.Now().After(deadline) {
+			return err
+		}
+		r.UI.Show("Waiting for the last world to be saved", -1)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-r.UI.Cancelled():
+			return ErrStopped
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 func (r *runner) refresh(ctx context.Context) (err error) {
@@ -163,12 +199,9 @@ type login struct {
 	Password string `json:"password"`
 }
 
-// open starts the world and the game. The first account is asked for before
-// the world starts, which takes minutes the first time.
+// open starts the world, unless it runs, and the game. The first account is
+// asked for before the world starts, which takes minutes the first time.
 func (r *runner) open(ctx context.Context) error {
-	if r.state.Snapshot.Server.State == launch.Running && !r.state.Snapshot.World.NeedsLogin {
-		return r.task(ctx, "/api/client/start", struct{}{})
-	}
 	var req struct {
 		Login *login `json:"login,omitempty"`
 	}
@@ -198,7 +231,7 @@ func (r *runner) open(ctx context.Context) error {
 // task runs one of the keeper's tasks to its end, showing its steps and
 // opening the game when it asks for that.
 func (r *runner) task(ctx context.Context, path string, req any) error {
-	if err := r.Client.Call(ctx, "POST", path, req, nil); err != nil {
+	if err := r.ask(ctx, path, req); err != nil {
 		return err
 	}
 	cancelled := r.UI.Cancelled()
@@ -215,7 +248,7 @@ func (r *runner) task(ctx context.Context, path string, req any) error {
 			return ErrStopped
 		case ev, ok := <-r.events:
 			if !ok {
-				return errors.New("MultiEQ has closed")
+				return ErrClosed
 			}
 			if res := r.handle(ctx, ev); res != nil {
 				if !res.OK {
@@ -236,7 +269,8 @@ func (r *runner) handle(ctx context.Context, ev Event) *result {
 			r.state = s
 			r.show(s.Activity)
 			// A result can come with the state when its own event was missed.
-			if s.Result != nil && s.Result.Seq > r.last && !s.Activity.Busy {
+			// The task before this one may report late, too: not ours.
+			if s.Result != nil && s.Result.Seq > r.last && s.Result.Seq >= r.mine && !s.Activity.Busy {
 				r.last = s.Result.Seq
 				return s.Result
 			}
@@ -250,7 +284,7 @@ func (r *runner) handle(ctx context.Context, ev Event) *result {
 		r.startGame(ctx, ev.Data)
 	case "result":
 		var res result
-		if json.Unmarshal(ev.Data, &res) == nil && res.Seq > r.last {
+		if json.Unmarshal(ev.Data, &res) == nil && res.Seq > r.last && res.Seq >= r.mine {
 			r.last = res.Seq
 			return &res
 		}

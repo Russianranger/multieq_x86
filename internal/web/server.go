@@ -203,7 +203,7 @@ func (s *Server) SwitchWorld(ctx context.Context, id string) error {
 	if s.Load == nil {
 		return errors.New("this launcher was opened for one world")
 	}
-	if !s.reserveTask() {
+	if _, ok := s.reserveTask(); !ok {
 		return launch.ErrBusy
 	}
 	defer s.releaseTask()
@@ -451,8 +451,8 @@ func (s *Server) markDirty() {
 }
 
 // finish records a task's outcome for the window.
-func (s *Server) finish(title, msg string, err error) {
-	r := &Result{Title: title, OK: err == nil, Message: msg, At: time.Now()}
+func (s *Server) finish(seq int64, title, msg string, err error) {
+	r := &Result{Seq: seq, Title: title, OK: err == nil, Message: msg, At: time.Now()}
 	var w *Warning
 	switch {
 	case errors.As(err, &w):
@@ -461,8 +461,6 @@ func (s *Server) finish(title, msg string, err error) {
 		r.Message = errorText(err)
 	}
 	s.mu.Lock()
-	s.resSeq++
-	r.Seq = s.resSeq
 	s.result = r
 	s.dirty = true
 	s.mu.Unlock()
@@ -744,16 +742,17 @@ func (s *Server) Busy() bool {
 
 // reserveTask claims the single task slot, so two quick clicks start one
 // task: the second is refused before any work begins.
-func (s *Server) reserveTask() bool {
+func (s *Server) reserveTask() (seq int64, ok bool) {
 	lb := s.L().Busy()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.taskRunning || s.act.Busy || lb {
-		return false
+		return 0, false
 	}
 	s.taskRunning = true
 	s.dirty = true
-	return true
+	s.resSeq++
+	return s.resSeq, true
 }
 
 func (s *Server) releaseTask() {

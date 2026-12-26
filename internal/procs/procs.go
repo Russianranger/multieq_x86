@@ -51,6 +51,7 @@ type Proc struct {
 	err     error
 	log     *os.File
 	started time.Time
+	adopted bool // started by another program
 }
 
 // Start launches spec.
@@ -141,7 +142,8 @@ func (p *Proc) Exited() bool {
 	case <-p.done:
 		return true
 	default:
-		return false
+		// Done follows an adopted program with a short delay; this does not.
+		return p.adopted && !alive(p.Pid())
 	}
 }
 
@@ -226,7 +228,7 @@ func Adopt(name string, pid int) (*Proc, error) {
 	if pid <= 0 || !alive(pid) {
 		return nil, fmt.Errorf("%s (process %d) is not running", name, pid)
 	}
-	p := &Proc{Name: name, cmd: &exec.Cmd{Process: proc}, done: make(chan struct{}), started: time.Now()}
+	p := &Proc{Name: name, cmd: &exec.Cmd{Process: proc}, done: make(chan struct{}), started: time.Now(), adopted: true}
 	go func() {
 		for alive(pid) {
 			time.Sleep(500 * time.Millisecond)

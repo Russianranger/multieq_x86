@@ -50,16 +50,18 @@ func (s *Server) routes(mux *http.ServeMux) {
 	// Tasks that take a while run in the background; the window follows them
 	// through events and gets a result when they end.
 	run := func(w http.ResponseWriter, title string, fn func(ctx context.Context) (string, error)) {
-		if !s.reserveTask() {
+		seq, ok := s.reserveTask()
+		if !ok {
 			writeError(w, http.StatusConflict, launch.ErrBusy)
 			return
 		}
 		go func() {
 			msg, err := fn(context.Background())
 			s.releaseTask()
-			s.finish(title, msg, err)
+			s.finish(seq, title, msg, err)
 		}()
-		writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
+		// The task's result will have this number.
+		writeJSON(w, http.StatusAccepted, map[string]any{"started": true, "seq": seq})
 	}
 	task := func(path, title string, fn func(ctx context.Context, body []byte) (string, error)) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
@@ -162,7 +164,12 @@ func (s *Server) routes(mux *http.ServeMux) {
 		if err := json.Unmarshal(body, &req); err != nil {
 			return "", err
 		}
-		return "Imported. Start the server to use it.", s.L().ImportDatabaseFile(ctx, req.Path, req.Replace)
+		msg := "Imported. Start the server to use it."
+		if s.L().Snapshot().World.OwnLogins {
+			// The login server stores passwords with a key of each install.
+			msg += " Accounts from another device need a new password here first: Customize → Players → Set new password."
+		}
+		return msg, s.L().ImportDatabaseFile(ctx, req.Path, req.Replace)
 	})
 	task("/api/repair/shared-memory", "Rebuild shared memory", none((*launch.Launcher).RebuildSharedMemory, "Shared memory was rebuilt."))
 	task("/api/repair/migrations", "Run database updates", none((*launch.Launcher).RerunDatabaseUpdates, "The database updates ran."))

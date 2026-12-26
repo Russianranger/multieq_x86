@@ -85,7 +85,8 @@ game opens; when you leave the game, it stays until the world is saved.
   do not run below Steam: they are a service of your user account, which
   notices that the game is gone, has every zone save and then stops. The same
   happens when Steam closes, the game crashes or the Deck is turned off. Still,
-  camp out first when you can, as in any EverQuest.
+  camp out first when you can, as in any EverQuest. You can start either world
+  again right away; it waits until the last one is saved.
 - Before a long break with the Deck asleep, camp out too: the world may take
   you for disconnected afterwards.
 
@@ -122,8 +123,13 @@ Everything is in `~/MultiEQ`: `worlds/triptych` and `worlds/takp` hold each
 world's server, database, backups and settings. The database is a normal
 portable MariaDB in there. **Manage → Backups & files** makes, reads and
 restores backups, and **Manage → Setup → Bring your own database** loads one
-from elsewhere, for example a TAKP world exported from the TRASC app: the
-worlds use the same server versions and the same tables.
+from elsewhere, for example a database backup of the TRASC app's TAKP World,
+which is built from the same server. Accounts from another device need a new
+password after that (**Customize → Players → Set new password**), because each
+install stores passwords with a key of its own; the characters stay.
+
+The files under `~/MultiEQ/packs` are always used instead of a published server.
+Delete that folder once there are releases, or updates will not arrive.
 
 The game folder can be on the SD card. Keep `~/MultiEQ` on the internal drive,
 which is faster and cannot be pulled out.

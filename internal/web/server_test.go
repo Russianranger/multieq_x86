@@ -169,7 +169,7 @@ func TestEventsCarryStateLogsAndResults(t *testing.T) {
 	s, ts := newTestServer(t, plainLauncher(t))
 	got := readEvents(t, ts, s, map[string]int{"state": 1, "log": 1, "result": 1}, func() {
 		s.Log("hello from the launcher")
-		s.finish("Back up now", "", context.Canceled)
+		s.finish(1, "Back up now", "", context.Canceled)
 	})
 	var st State
 	if err := json.Unmarshal([]byte(got["state"][0]), &st); err != nil {
@@ -287,15 +287,18 @@ func TestServerLifecycleThroughTheAPI(t *testing.T) {
 		t.Fatalf("timed out waiting for %s", what)
 		return State{}
 	}
-	var started map[string]bool
-	if code := call(t, ts, s, "POST", "/api/server/start", map[string]any{}, &started); code != http.StatusAccepted || !started["started"] {
+	var started struct {
+		Started bool
+		Seq     int64
+	}
+	if code := call(t, ts, s, "POST", "/api/server/start", map[string]any{}, &started); code != http.StatusAccepted || !started.Started {
 		t.Fatalf("start: %d", code)
 	}
 	if code := call(t, ts, s, "POST", "/api/server/start", map[string]any{}, nil); code != http.StatusConflict {
 		t.Fatalf("a second task was accepted while busy: %d", code)
 	}
 	cur := waitFor("the server", func(st State) bool { return st.Snapshot.Server.State == launch.Running && !st.Activity.Busy })
-	if cur.Snapshot.Database.State != "on" || cur.Snapshot.Database.Mode != launch.DBServer || cur.Result == nil || !cur.Result.OK {
+	if cur.Snapshot.Database.State != "on" || cur.Snapshot.Database.Mode != launch.DBServer || cur.Result == nil || !cur.Result.OK || cur.Result.Seq != started.Seq {
 		t.Fatalf("running state: %+v %+v", cur.Snapshot.Database, cur.Result)
 	}
 	var view launch.RulesView
