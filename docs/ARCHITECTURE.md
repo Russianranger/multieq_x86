@@ -348,9 +348,11 @@ does too.
   SHA-256 and downloaded into `window/` when it is first needed. gamescope finds
   out whose window something is by walking up from its process to Steam's
   `reaper`, and among the windows of one entry it shows the one that was mapped
-  last: the game covers the launcher, which is there again after it. If the
-  window fails, a browser that is installed takes its place, and if there is
-  none, a dialog says so.
+  last: the game covers the launcher, which is there again after it. Electron
+  takes GTK 3, NSS, ALSA, CUPS' library and Mesa from the system; SteamOS has
+  them all (checked against the package list of 3.9.5). If the window fails, a
+  browser that is installed takes its place, and if there is none, a dialog says
+  so.
 - *The controller* (`internal/pad`) is read from `/dev/input` as games do it,
   Steam's virtual one (28de:11ff) before any other. Browsers often do not see
   it. What happens goes from the runner to the keeper (`/api/runner/pad`) and on
