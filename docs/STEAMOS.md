@@ -106,9 +106,11 @@ at that moment.
 - **The touchscreen, the trackpads and a mouse** work as well.
 - **Controller layouts.** Steam gives an entry one layout, for MultiEQ and the
   game together. With Steam's gamepad layout MultiEQ reads the controller
-  itself. EverQuest needs keys and a mouse; with the layout
-  [below](#controls), the same buttons do the same things in MultiEQ, because
-  it knows those keys. So do the arrow keys, Enter and Esc.
+  itself, as in the table. EverQuest needs keys and a mouse. MultiEQ knows the
+  keys of the layout [below](#controls): there the D-pad, the left stick, A, B,
+  X, Y and Menu do the same as in the table, View goes back, and the right stick
+  moves a pointer that R1 clicks with. The arrow keys, Enter and Esc work, too,
+  for a layout of your own.
 - **A television** is fine: the page grows with the screen.
 - To see it on the desktop first, run `~/MultiEQ/multieq gamemode` there.
 

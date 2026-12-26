@@ -487,8 +487,17 @@ window.addEventListener('keydown', e => {
   lastKey = performance.now();
   act(keys[e.code], /^(Key|Digit)/.test(e.code) ? 'layout' : 'keys');
 }, true);
-// The pointer is hidden until it moves.
+// The pointer is hidden until it moves. A layout for EverQuest has a button that
+// clicks: without a pointer to be seen, it only shows where that is.
 window.addEventListener('mousemove', e => { if (e.movementX || e.movementY) body.dataset.input = 'mouse'; });
+let blind = false;
+window.addEventListener('pointerdown', e => {
+  blind = e.pointerType === 'mouse' && body.dataset.input !== 'mouse';
+  if (blind) body.dataset.input = 'mouse';
+}, true);
+for (const type of ['mousedown', 'mouseup', 'click', 'dblclick']) window.addEventListener(type, e => {
+  if (blind && e.isTrusted) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
 
 // ---- what the buttons do -----------------------------------------------------------------
 const bar = el('div', {id: 'pad-hints', popover: 'manual', 'aria-hidden': 'true'});
