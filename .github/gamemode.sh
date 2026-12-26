@@ -20,8 +20,8 @@ cat > /tmp/udmabuf.c <<'END'
 #include <stdarg.h>
 #include <string.h>
 #include <sys/epoll.h>
-#include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 static int stand_in(const char *path) { return strcmp(path, "/dev/udmabuf") == 0 ? memfd_create("udmabuf", MFD_CLOEXEC) : -1; }
 #define OPEN(name) int name(const char *path, int flags, ...) { \
@@ -41,6 +41,7 @@ int ioctl(int fd, unsigned long what, ...) {
 	return what == DMA_BUF_IOCTL_SYNC ? 0 : r;
 }
 // gamescope waits for a picture to be finished, which plain memory always is.
+// It says so a moment later, as a graphics card would.
 static int ready[4096];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 int epoll_ctl(int ep, int op, int fd, struct epoll_event *ev) {
@@ -51,7 +52,9 @@ int epoll_ctl(int ep, int op, int fd, struct epoll_event *ev) {
 	int r = real(ep, op, known && op != EPOLL_CTL_ADD ? ready[fd] : fd, ev);
 	if (known && op != EPOLL_CTL_MOD) { close(ready[fd]); ready[fd] = 0; }
 	if (op == EPOLL_CTL_ADD && r < 0 && errno == EPERM && fd < 4096) {
-		ready[fd] = eventfd(1, EFD_CLOEXEC);
+		struct itimerspec moment = {.it_value.tv_nsec = 2000000};
+		ready[fd] = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+		timerfd_settime(ready[fd], 0, &moment, 0);
 		r = real(ep, op, ready[fd], ev);
 	}
 	pthread_mutex_unlock(&lock);
