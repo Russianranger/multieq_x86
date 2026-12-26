@@ -30,10 +30,10 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Let programs make virtual controllers
+      - name: Let programs make virtual controllers, and share pictures without a graphics card
         run: |
-          sudo modprobe uinput || { sudo apt-get update -qq; sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"; sudo modprobe uinput; }
-          ls -l /dev/uinput
+          sudo modprobe -a uinput udmabuf || { sudo apt-get update -qq; sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"; sudo modprobe -a uinput udmabuf; }
+          ls -l /dev/uinput /dev/udmabuf
       - name: Try it on Arch Linux, which SteamOS is made from
         run: |
           mkdir -p shots

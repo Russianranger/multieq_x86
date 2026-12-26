@@ -467,9 +467,12 @@ window.addEventListener('multieq-pad', ({detail: ev}) => {
 });
 
 const keys = {
-  ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', KeyW: 'up', KeyS: 'down', KeyA: 'left', KeyD: 'right',
-  Digit4: 'up', Digit6: 'down', Digit7: 'left', Digit5: 'right',
-  Enter: 'a', NumpadEnter: 'a', Space: 'a', KeyF: 'a', Escape: 'b', Backspace: 'b', Digit3: 'b', PageUp: 'lb', PageDown: 'rb', F1: 'x',
+  ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'a', NumpadEnter: 'a', Space: 'a', Escape: 'b', Backspace: 'b',
+  PageUp: 'lb', PageDown: 'rb', F1: 'x',
+  // What the buttons send in the controller layout of the TRASC launcher
+  // (docs/STEAMOS.md), so that they do here what they are named for.
+  KeyW: 'up', KeyS: 'down', KeyA: 'left', KeyD: 'right', Digit4: 'up', Digit5: 'right', Digit6: 'down', Digit7: 'left',
+  KeyF: 'a', Digit3: 'b', Digit1: 'x', Digit2: 'y', KeyI: 'menu',
 };
 let lastKey = 0;
 window.addEventListener('keydown', e => {
@@ -482,7 +485,7 @@ window.addEventListener('keydown', e => {
   e.stopImmediatePropagation();
   if (e.repeat && (!turns.includes(keys[e.code]) || performance.now() - lastKey < 90)) return;
   lastKey = performance.now();
-  act(keys[e.code], 'keys');
+  act(keys[e.code], /^(Key|Digit)/.test(e.code) ? 'layout' : 'keys');
 }, true);
 // The pointer is hidden until it moves.
 window.addEventListener('mousemove', e => { if (e.movementX || e.movementY) body.dataset.input = 'mouse'; });

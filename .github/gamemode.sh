@@ -8,7 +8,7 @@ useradd -m deck
 install -d -m700 -o deck /run/user/1000
 install -d -m1777 /tmp/.X11-unix
 install -d -o deck /tmp/shots
-chmod a+rw /dev/uinput
+chmod a+rw /dev/uinput /dev/udmabuf
 (while sleep 0.2; do chmod a+rw /dev/input/event* 2> /dev/null; done) & # what udev does for the player of a Deck
 set +e
 runuser -u deck -- env HOME=/home/deck XDG_RUNTIME_DIR=/run/user/1000 LANG=C.UTF-8 GOFLAGS=-buildvcs=false \
