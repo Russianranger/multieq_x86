@@ -104,7 +104,7 @@
      <button type="button" id="home-secondary" class="line-link"></button>
     </div>
     <p id="home-app" class="home-app" hidden><span id="home-app-text"></span> <button type="button" class="line-link" id="home-app-install">Update and restart</button></p>
-    <p id="home-steam" class="home-app" hidden>Play it from Game Mode too: <button type="button" class="line-link" id="home-steam-add">Add to Steam</button></p>
+    <p id="home-steam" class="home-app" hidden>Use it in Game Mode, with a controller: <button type="button" class="line-link" id="home-steam-add">Add MultiEQ to Steam</button></p>
    </div>
   </div>
   <details id="home-details">
@@ -373,8 +373,9 @@
  </article>
  <article class="card" data-for="linux">
   <div class="card-heading"><h3>Steam and Proton</h3></div>
-  <p>Add <span data-word="world">Triptych</span> to your Steam library to play it from Game Mode, with Steam's controls, overlay and performance settings. "Exit game" is safe there: your world is saved after the game has closed.</p>
-  <div class="buttons"><button type="button" id="steam-add">Add <span data-word="world">Triptych</span> to Steam</button></div>
+  <p>Add MultiEQ to your Steam library to use it in Game Mode with a controller: choose a world, change its settings and play. Its window for Game Mode is downloaded once (about 120 MB). <span data-word="world">Triptych</span> can have an entry of its own, too, which starts the world and the game at once.</p>
+  <div class="buttons"><button type="button" id="steam-add-launcher" data-needs-idle>Add MultiEQ to Steam</button><button type="button" class="secondary" id="steam-add">Add <span data-word="world">Triptych</span> to Steam</button></div>
+  <small>"Exit game" is safe there: your world is saved after the game has closed.</small>
   <label for="proton">Proton version</label>
   <select id="proton"></select>
   <small>Proton runs the Windows game. MultiEQ uses the versions Steam has installed; you do not have to choose a compatibility tool in Steam.</small>

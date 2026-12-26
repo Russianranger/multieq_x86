@@ -12,11 +12,15 @@ const selfTest = /(?:^#|&)selftest=1(?:&|$)/.test(location.hash);
 const pageErrors = [];
 window.addEventListener('error', e => pageErrors.push(String(e.message || e.type)));
 window.addEventListener('unhandledrejection', e => pageErrors.push(String(e.reason && e.reason.message || e.reason)));
+// In Steam's Game Mode the program that shows this window gives it a name, and
+// sometimes a problem to tell. The rest of that mode is in pad.js.
+const opened = new URLSearchParams(location.search);
+const gameMode = opened.get('gamemode') || '';
 const token = (() => {
   const m = location.hash.match(/(?:^#|&)t=([0-9a-f]{16,})/);
   if (m) {
     try { sessionStorage.setItem('multieq.token', m[1]); } catch {}
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + (gameMode ? '?gamemode=' + encodeURIComponent(gameMode) : ''));
     return m[1];
   }
   try { return sessionStorage.getItem('multieq.token') || ''; } catch { return ''; }
@@ -333,11 +337,14 @@ $('world-profile').addEventListener('change', async () => {
   $('world-profile').value = S.snapshot.world.id; // the next state shows the new world
 });
 drawer('controls-toggle', 'manual-drawer');
-for (const b of document.querySelectorAll('[data-open]')) {
-  b.addEventListener('click', async () => {
-    try { await post('/api/open', {what: b.dataset.open}); } catch (e) { fail(e); }
-  });
+// In Game Mode there is no file manager to open a folder with.
+async function openFolder(what) {
+  try {
+    const r = await post('/api/open', {what, tell: !!gameMode});
+    if (gameMode) notice('The folder is ' + r.path + '. You can open it in Desktop Mode.');
+  } catch (e) { fail(e); }
 }
+for (const b of document.querySelectorAll('[data-open]')) b.addEventListener('click', () => openFolder(b.dataset.open));
 
 // ---- state --------------------------------------------------------------------
 let S = null;
@@ -599,12 +606,18 @@ function renderPlay(st) {
 $('play-primary').addEventListener('click', async () => {
   const action = $('play-primary').dataset.action;
   if (action === 'focus') {
-    try { const r = await post('/api/client/focus'); if (!r.focused) notice('The game window could not be brought to the front; use the taskbar.'); } catch (e) { fail(e); }
+    focusGame();
   } else if (action === 'client') task('/api/client/start');
   else if (action === 'restart') serverAction('restart');
   else if (action === 'backups') go('manage', 'files');
   else play();
 });
+async function focusGame() {
+  try {
+    const r = await post('/api/client/focus');
+    if (!r.focused) notice(gameMode ? 'EverQuest comes to the front by itself when it is ready. If it does not, press the STEAM button and choose its window.' : 'The game window could not be brought to the front; use the taskbar.');
+  } catch (e) { fail(e); }
+}
 $('play-secondary').addEventListener('click', () => {
   if ($('play-secondary').dataset.action === 'newworld') startNewWorld();
   else stopServer();
@@ -1305,16 +1318,11 @@ function renderSteam(s) {
   sel.disabled = !protonShown;
 }
 $('proton').addEventListener('change', () => saveSettings({proton: $('proton').value}, 'Saved. The game uses it the next time it opens.'));
-async function addToSteam() {
-  try {
-    const r = await post('/api/steam/add');
-    await savePrefs({steam: true});
-    notice(r.note);
-    if (S) renderHome(S);
-  } catch (e) { fail(e); }
-}
-$('steam-add').addEventListener('click', addToSteam);
-$('home-steam-add').addEventListener('click', addToSteam);
+$('steam-add').addEventListener('click', async () => {
+  try { notice((await post('/api/steam/add')).note); } catch (e) { fail(e); }
+});
+// The launcher itself: its window for Game Mode is downloaded on the way.
+for (const id of ['steam-add-launcher', 'home-steam-add']) $(id).addEventListener('click', () => task('/api/steam/launcher'));
 $('client-browse').addEventListener('click', async () => {
   const dir = await browseGame($('client-folder').value.trim());
   if (!dir) return;
@@ -1432,8 +1440,9 @@ $('view-toggle').addEventListener('click', () => setView(view === 'advanced' ? '
 
 // The dialog of the player view. Buttons are [label, action, primary].
 let dialogReturn = null;
+let popups = 0;
 function popup(title, content, buttons = [['Close', null, true]]) {
-  const d = $('home-dialog');
+  const d = $('home-dialog'), mine = ++popups;
   if (!d.open) dialogReturn = document.activeElement;
   set('home-dialog-title', title);
   clear($('home-dialog-body')).append(...[].concat(content));
@@ -1442,7 +1451,7 @@ function popup(title, content, buttons = [['Close', null, true]]) {
     opts.append(el('button', {type: 'button', class: primary ? '' : 'secondary', text: label, onclick: async () => {
       if (!action) { d.close(); return; }
       const keep = await action();
-      if (keep !== true && d.open) d.close();
+      if (keep !== true && d.open && popups === mine) d.close(); // unless it goes on with the next one
     }}));
   }
   if (!d.open) d.showModal();
@@ -1632,7 +1641,7 @@ function renderHome(st) {
   show('home-app', !!(app.newer && app.supported));
   if (app.newer) set('home-app-text', 'MultiEQ ' + app.available + ' is available.');
   $('home-app-install').disabled = busy;
-  show('home-steam', !!(W.linux && s.pack.installed && s.pack.complete && !busy && !(st.prefs || {}).steam));
+  show('home-steam', !!(W.linux && !gameMode && s.pack.installed && s.pack.complete && !busy && !(st.prefs || {}).steam));
   renderHomeDetails(st);
   if (a.busy) homeTimer = setTimeout(() => S && renderHome(S), 15000); // elapsed time
 }
@@ -1670,8 +1679,7 @@ async function homeAction(op) {
     case 'play': dismissedFailure = 0; return play();
     case 'client': return task('/api/client/start');
     case 'focus':
-      try { const r = await post('/api/client/focus'); if (!r.focused) notice('The game window could not be brought to the front; use the taskbar.'); } catch (e) { fail(e); }
-      return;
+      return focusGame();
     case 'restart': return serverAction('restart');
     case 'stop': return stopServer();
     case 'usefolder': {
@@ -1698,7 +1706,12 @@ $('home-cta').addEventListener('click', () => homeAction($('home-cta').dataset.o
 $('home-secondary').addEventListener('click', () => homeAction($('home-secondary').dataset.op));
 $('home-app-install').addEventListener('click', () => $('app-update-install').click());
 
-function chooseFolder() {
+async function chooseFolder() {
+  if (!candidates) {
+    popup('Looking for EverQuest…', [para('One moment…')], [['Cancel', null]]);
+    try { await findCandidates(); } catch (e) { fail(e); }
+    if (!$('home-dialog').open) return;
+  }
   const all = candidates || [];
   const use = dir => { $('home-dialog').close(); useFolder(dir); };
   popup('Choose your game folder', [
@@ -1761,7 +1774,7 @@ function getHelp(about) {
     let res;
     try { res = await post('/api/help/report', {problem}); } catch (e) { fail(e); return true; }
     popup('Report saved', [para('Saved ', bold(res.name), ' in the exports folder of your world.'), para('Send that file to whoever helps you.')],
-      [['Open report folder', async () => { try { await post('/api/open', {what: 'exports'}); } catch (e) { fail(e); } }, true], ['Done', null]]);
+      [[gameMode ? 'Where is it?' : 'Open report folder', () => openFolder('exports'), true], ['Done', null]]);
     return true;
   }, true], ['User guide', () => { $('home-dialog').close(); openGuide('trouble'); }], ['Back', null]]);
 }
@@ -1856,6 +1869,18 @@ function onTab(tab) {
   if (tab === 'client') loadProton();
 }
 
+// ---- Game Mode ----------------------------------------------------------------------------------------------------------
+// While the game covers this window, the window has nothing to draw.
+const resting = st => !!gameMode && !document.hasFocus() && st.snapshot.client.running > 0 && !st.activity.busy;
+window.addEventListener('focus', () => { if (gameMode && S) applyState(S); });
+function startGameMode() {
+  body.dataset.gamemode = '';
+  window.MultiEQ = {name: gameMode, state: () => S, view: () => view, setView, go, post, popup, para, el, fail, helpMenu, chooseWorld, serverAction, areas, browser};
+  document.head.append(el('link', {rel: 'stylesheet', href: 'pad.css'}), el('script', {src: 'pad.js'}));
+  const say = opened.get('say');
+  if (say) popup('EverQuest did not start', [el('p', {class: 'say', text: say})], [['OK', null, true], ['Get help', () => { getHelp(say); return true; }]]);
+}
+
 // ---- events from the launcher ------------------------------------------------------------------------------------------
 let es = null;
 let lastResult = 0;
@@ -1886,6 +1911,7 @@ function connect() {
       catchUpLog();
       applyState(st);
       setView(prefs.view || 'player', false);
+      if (gameMode) startGameMode();
       // A task that ended while no window was open: show a failure or a warning once.
       if (st.result) {
         lastResult = st.result.seq;
@@ -1894,8 +1920,10 @@ function connect() {
       if (selfTest) post('/api/selftest', {title: (view === 'player' ? $('home-status') : $('play-title')).textContent, errors: pageErrors}).catch(() => {});
       return;
     }
+    if (resting(st)) { S = st; return; }
     applyState(st);
   });
+  es.addEventListener('pad', e => window.dispatchEvent(new CustomEvent('multieq-pad', {detail: JSON.parse(e.data)})));
   es.addEventListener('activity', e => {
     if (!S) return;
     S.activity = JSON.parse(e.data);
@@ -1919,6 +1947,7 @@ function connect() {
     if (r.seq <= lastResult) return;
     lastResult = r.seq;
     showResult(r);
+    if (r.ok && r.title === 'Add MultiEQ to Steam') savePrefs({steam: true}).then(() => renderHome(S)).catch(fail);
     if (/back ?up|restore|import|update/i.test(r.title) && body.dataset.scene === 'files') loadBackups();
     if (body.dataset.scene === 'addon') loadAddon();
   });
@@ -1935,6 +1964,6 @@ if (!token) {
 } else connect();
 
 // Countdowns and "running for" texts move even without new events.
-setInterval(() => { if (S) { renderBadges(S.snapshot); renderDatabase(S.snapshot); } }, 1000);
+setInterval(() => { if (S && !resting(S)) { renderBadges(S.snapshot); renderDatabase(S.snapshot); } }, 1000);
 go('play');
 })();

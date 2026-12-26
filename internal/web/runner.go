@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/launch"
@@ -20,6 +21,10 @@ import (
 // The runner is connected like a window, to /api/events?runner=1. When it
 // goes away, whatever the reason, so does its connection, and the server
 // stops as it does when the last window closes.
+//
+// In Game Mode the runner can also show the launcher's page. It then gives its
+// connection and the page the same name (&window=NAME and ?gamemode=NAME), and
+// the two talk through this server.
 
 // start is a game the runner was asked to open.
 type start struct {
@@ -37,16 +42,25 @@ const openWait = 30 * time.Second
 
 // setRunner makes c the program that opens games. s.mu is held.
 func (s *Server) setRunner(c *client) {
-	s.runner = c
+	s.runners = append(s.runners, c)
 	s.L().SetOpenGame(s.openThroughRunner)
+}
+
+// runner is the program that opens games: the one that came last, or nil. s.mu
+// is held.
+func (s *Server) runner() *client {
+	if len(s.runners) == 0 {
+		return nil
+	}
+	return s.runners[len(s.runners)-1]
 }
 
 var errRunnerGone = errors.New("the program that opens the game has closed")
 
 // dropRunner forgets c, and gives up on a game it was opening. s.mu is held.
 func (s *Server) dropRunner(c *client) {
-	if s.runner == c {
-		s.runner = nil
+	s.runners = slices.DeleteFunc(s.runners, func(r *client) bool { return r == c })
+	if s.runner() == nil {
 		s.L().SetOpenGame(nil)
 	}
 	for _, wait := range s.starts {
@@ -63,7 +77,7 @@ func (s *Server) dropRunner(c *client) {
 func (s *Server) HasRunner() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.runner != nil
+	return s.runner() != nil
 }
 
 // openThroughRunner has the runner open the game and follows it from here.
@@ -77,7 +91,7 @@ func (s *Server) openThroughRunner(g launch.GameStart) (*procs.Proc, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	c := s.runner
+	c := s.runner()
 	if c == nil {
 		s.mu.Unlock()
 		return nil, errRunnerGone
@@ -113,7 +127,76 @@ func (s *Server) openThroughRunner(g launch.GameStart) (*procs.Proc, error) {
 	}
 }
 
+// tell passes something on to the runner that shows a window.
+func (s *Server) tell(window, event string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.runners {
+		if c.window != window || window == "" {
+			continue
+		}
+		select {
+		case c.ch <- []byte("event: " + event + "\ndata: " + string(data) + "\n\n"):
+			return nil
+		default:
+			return errors.New("the program that shows this window does not answer")
+		}
+	}
+	return errors.New("this window was not opened by Steam")
+}
+
+// gameModeRoutes connect the page and the program that shows it in Game Mode:
+// what the controller does goes one way, and what only a program that Steam
+// started can do the other.
+func (s *Server) gameModeRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/runner/log", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Text string }
+		if readJSON(w, r, &req) {
+			s.L().Logf("%s", req.Text)
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		}
+	})
+	mux.HandleFunc("POST /api/runner/pad", func(w http.ResponseWriter, r *http.Request) {
+		var ev struct {
+			Window string  `json:"window"`
+			Button string  `json:"button,omitempty"`
+			Down   bool    `json:"down,omitempty"`
+			Scroll float64 `json:"scroll,omitempty"`
+		}
+		if !readJSON(w, r, &ev) {
+			return
+		}
+		s.broadcast("pad", ev)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/gamemode/keyboard", func(w http.ResponseWriter, r *http.Request) {
+		var k struct {
+			Window string `json:"window"`
+			Open   bool   `json:"open"`
+			X      int    `json:"x"`
+			Y      int    `json:"y"`
+			Width  int    `json:"width"`
+			Height int    `json:"height"`
+			Lines  bool   `json:"lines"`
+		}
+		if readJSON(w, r, &k) {
+			reply(w, map[string]bool{"ok": true}, s.tell(k.Window, "keyboard", k))
+		}
+	})
+	mux.HandleFunc("POST /api/gamemode/leave", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Window string }
+		if readJSON(w, r, &req) {
+			reply(w, map[string]bool{"ok": true}, s.tell(req.Window, "leave", struct{}{}))
+		}
+	})
+}
+
 func (s *Server) runnerRoutes(mux *http.ServeMux) {
+	s.gameModeRoutes(mux)
 	// The runner's answer to an "open" event: the game's process, or what
 	// went wrong.
 	mux.HandleFunc("POST /api/runner/opened", func(w http.ResponseWriter, r *http.Request) {

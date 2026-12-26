@@ -110,10 +110,11 @@ func deck(dmi string) bool {
 	return strings.TrimSpace(string(vendor)) == "Valve" && (p == "Jupiter" || p == "Galileo")
 }
 
-// GameMode reports whether this session is SteamOS's Game Mode (gamescope)
-// rather than a desktop.
+// GameMode reports whether this program was started in SteamOS's Game Mode
+// (gamescope) or in Steam's Big Picture, rather than on a desktop: it is used
+// with a controller there.
 func GameMode() bool {
-	return os.Getenv("XDG_CURRENT_DESKTOP") == "gamescope" || os.Getenv("GAMESCOPE_WAYLAND_DISPLAY") != ""
+	return os.Getenv("XDG_CURRENT_DESKTOP") == "gamescope" || os.Getenv("GAMESCOPE_WAYLAND_DISPLAY") != "" || os.Getenv("SteamGamepadUI") == "1"
 }
 
 func isDir(p string) bool { fi, err := os.Stat(p); return err == nil && fi.IsDir() }

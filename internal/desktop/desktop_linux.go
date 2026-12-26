@@ -3,12 +3,14 @@
 package desktop
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // browsers are the programs that can show the window without tabs and address
@@ -62,6 +64,40 @@ func prepare(cmd *exec.Cmd) {
 
 // OpenDefault opens url in the default browser.
 func OpenDefault(url string) error { return open(url) }
+
+// Kiosk is how a browser on this computer shows url on the whole screen, for
+// Game Mode when the launcher's own window cannot be used.
+func Kiosk(url, profile string) (name, program string, args []string, ok bool) {
+	b, ok := FindBrowser()
+	if !ok {
+		return "", "", nil, false
+	}
+	args = []string{"--app=" + url}
+	if !b.OwnProfile {
+		skipFirstRun(profile)
+		args = WindowArgs(url, profile, false)
+	}
+	return b.Name, b.Path, append([]string{"--kiosk", "--start-fullscreen", "--force-device-scale-factor=1.25", "--password-store=basic"}, args...), true
+}
+
+// SteamLink has the running Steam do what a steam:// address says.
+func SteamLink(ctx context.Context, address string) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err := errors.New("neither xdg-open nor steam was found")
+	for _, program := range []string{"xdg-open", "steam"} {
+		if _, missing := exec.LookPath(program); missing != nil {
+			continue
+		}
+		cmd := exec.CommandContext(ctx, program, address)
+		prepare(cmd)
+		cmd.WaitDelay = time.Second
+		if err = cmd.Run(); err == nil || ctx.Err() != nil {
+			break
+		}
+	}
+	return err
+}
 
 // OpenFolder shows a folder in the file manager.
 func OpenFolder(path string) error {

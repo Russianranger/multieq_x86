@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -84,6 +85,14 @@ func (c *Client) Call(ctx context.Context, method, path string, body, out any) e
 	return json.Unmarshal(data, out)
 }
 
+// Log adds a line to the launcher's log, where a player can find it. What this
+// program prints goes to Steam's.
+func (c *Client) Log(ctx context.Context, text string) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c.Call(ctx, "POST", "/api/runner/log", map[string]string{"text": text}, nil)
+}
+
 // Event is something the keeper reports: "state", "activity", "result",
 // "log" or "open".
 type Event struct {
@@ -92,9 +101,10 @@ type Event struct {
 }
 
 // Events connects to the keeper as the runner and passes on what it reports
-// until ctx ends or the keeper does.
-func (c *Client) Events(ctx context.Context) (<-chan Event, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", c.url("/api/events?runner=1"), nil)
+// until ctx ends or the keeper does. window is the name of the window this
+// program shows, if it does.
+func (c *Client) Events(ctx context.Context, window string) (<-chan Event, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.url("/api/events?runner=1&window="+url.QueryEscape(window)), nil)
 	if err != nil {
 		return nil, err
 	}

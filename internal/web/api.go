@@ -238,6 +238,27 @@ func (s *Server) routes(mux *http.ServeMux) {
 		note, err := s.AddToSteam(s.L().Snapshot().World.ID)
 		reply(w, map[string]string{"note": note}, err)
 	})
+	// The launcher itself, with the window it needs in Game Mode. Without the
+	// window, it is downloaded there.
+	task("/api/steam/launcher", "Add MultiEQ to Steam", func(ctx context.Context, _ []byte) (string, error) {
+		if s.AddToSteam == nil || s.GameModeWindow == nil {
+			return "", errors.New("only the Linux launcher adds itself to Steam")
+		}
+		var note string
+		var late error
+		err := s.L().Do(ctx, "Adding MultiEQ to Steam", func(ctx context.Context) (err error) {
+			s.L().Status("Downloading the window for Game Mode")
+			if late = s.GameModeWindow(ctx, s.L().Progress); ctx.Err() != nil {
+				return ctx.Err()
+			}
+			note, err = s.AddToSteam("")
+			return err
+		})
+		if err == nil && late != nil {
+			err = &Warning{note + " Its window for Game Mode is not here yet, so the first start there downloads it: " + late.Error() + "."}
+		}
+		return note, err
+	})
 	mux.HandleFunc("GET /api/client/check", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]bool{"ok": true}, s.L().CheckGame())
 	})
@@ -520,6 +541,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/open", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			What string `json:"what"`
+			Tell bool   `json:"tell"` // only say where it is
 		}
 		if !readJSON(w, r, &req) {
 			return
@@ -530,6 +552,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 		dir, ok := dirs[req.What]
 		if !ok || dir == "" {
 			writeError(w, http.StatusBadRequest, errors.New("unknown folder"))
+			return
+		}
+		if req.Tell {
+			writeJSON(w, http.StatusOK, map[string]string{"path": dir})
 			return
 		}
 		if s.Open == nil {

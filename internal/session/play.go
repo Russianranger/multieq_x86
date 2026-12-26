@@ -54,23 +54,11 @@ var (
 // runner is the state of a session.
 type runner struct {
 	*Play
+	*games
 	events <-chan Event
-	last   int64         // the newest result seen
-	mine   int64         // the number the result of this session's task will have
-	games  []*procs.Proc // the game's windows, oldest first
-	log    string        // where the game's output goes
-	opened time.Time
+	last   int64 // the newest result seen
+	mine   int64 // the number the result of this session's task will have
 	state  state
-}
-
-// game is a window of the game that is open, or nil.
-func (r *runner) game() *procs.Proc {
-	for _, g := range r.games {
-		if !g.Exited() {
-			return g
-		}
-	}
-	return nil
 }
 
 // Run starts the world and the game, waits for the player to leave it and for
@@ -79,11 +67,11 @@ func (r *runner) game() *procs.Proc {
 func (p *Play) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	events, err := p.Client.Events(ctx)
+	events, err := p.Client.Events(ctx, "")
 	if err != nil {
 		return fmt.Errorf("%w (%v)", ErrClosed, err)
 	}
-	r := &runner{Play: p, events: events}
+	r := &runner{Play: p, games: &games{client: p.Client, env: p.Env, start: p.Start}, events: events}
 	defer p.UI.Hide()
 	if err := r.refresh(ctx); err != nil {
 		return err
@@ -103,7 +91,7 @@ func (p *Play) Run(ctx context.Context) error {
 	if err := r.Client.Call(ctx, "GET", "/api/client/check", nil, nil); err != nil {
 		return err
 	}
-	if err := r.open(ctx); err != nil {
+	if err := r.begin(ctx); err != nil {
 		return err
 	}
 	if err := r.playing(ctx); err != nil {
@@ -226,9 +214,9 @@ type login struct {
 	Password string `json:"password"`
 }
 
-// open starts the world, unless it runs, and the game. The first account is
+// begin starts the world, unless it runs, and the game. The first account is
 // asked for before the world starts, which takes minutes the first time.
-func (r *runner) open(ctx context.Context) error {
+func (r *runner) begin(ctx context.Context) error {
 	var req struct {
 		Login *login `json:"login,omitempty"`
 	}
@@ -267,7 +255,7 @@ func (r *runner) task(ctx context.Context, path string, req any) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-cancelled:
-			if len(r.games) > 0 {
+			if len(r.list) > 0 {
 				cancelled = nil // the window closed for the game
 				continue
 			}
@@ -308,7 +296,8 @@ func (r *runner) handle(ctx context.Context, ev Event) *result {
 			r.show(a)
 		}
 	case "open":
-		r.startGame(ctx, ev.Data)
+		r.UI.Hide()
+		r.open(ctx, ev.Data)
 	case "result":
 		var res result
 		if json.Unmarshal(ev.Data, &res) == nil && res.Seq > r.last && res.Seq >= r.mine {
@@ -320,7 +309,7 @@ func (r *runner) handle(ctx context.Context, ev Event) *result {
 }
 
 func (r *runner) show(a activity) {
-	if !a.Busy || r.game() != nil {
+	if !a.Busy || r.running() != nil {
 		return
 	}
 	text := a.Status
@@ -330,8 +319,30 @@ func (r *runner) show(a activity) {
 	r.UI.Show(text, a.percent())
 }
 
-// startGame opens the game for the keeper and tells it which process it is.
-func (r *runner) startGame(ctx context.Context, data []byte) {
+// games opens the game's windows for the keeper, as children of this program,
+// and follows them.
+type games struct {
+	client *Client
+	env    []string
+	start  func(procs.Spec) (*procs.Proc, error) // nil is procs.Start
+	list   []*procs.Proc                         // oldest first
+	log    string                                // where the game's output goes
+	opened time.Time                             // the newest one
+}
+
+// running is a window of the game that is open, or nil.
+func (g *games) running() *procs.Proc {
+	for _, p := range g.list {
+		if !p.Exited() {
+			return p
+		}
+	}
+	return nil
+}
+
+// open answers an "open" event: it starts the game and tells the keeper which
+// process it is.
+func (g *games) open(ctx context.Context, data []byte) {
 	var req struct {
 		ID string `json:"id"`
 		launch.GameStart
@@ -340,19 +351,18 @@ func (r *runner) startGame(ctx context.Context, data []byte) {
 		return
 	}
 	answer := map[string]any{"id": req.ID}
-	r.UI.Hide()
-	start := r.Start
+	start := g.start
 	if start == nil {
 		start = procs.Start
 	}
-	g, err := start(req.GameStart.Spec(r.Env))
+	p, err := start(req.GameStart.Spec(g.env))
 	if err != nil {
 		answer["error"] = err.Error()
 	} else {
-		r.games, r.log, r.opened = append(r.games, g), req.Log, time.Now()
-		answer["pid"] = g.Pid()
+		g.list, g.log, g.opened = append(g.list, p), req.Log, time.Now()
+		answer["pid"] = p.Pid()
 	}
-	if err := r.Client.Call(ctx, "POST", "/api/runner/opened", answer, nil); err != nil && g != nil {
+	if err := g.client.Call(ctx, "POST", "/api/runner/opened", answer, nil); err != nil && p != nil {
 		fmt.Fprintf(os.Stderr, "could not tell MultiEQ that the game is open: %v\n", err)
 	}
 }
@@ -363,15 +373,15 @@ const early = 20 * time.Second
 
 // playing waits until the player has left the game: all of its windows.
 func (r *runner) playing(ctx context.Context) error {
-	if len(r.games) == 0 {
+	if len(r.list) == 0 {
 		return errors.New("the game was not opened")
 	}
 	events := r.events
 	for {
-		g := r.game()
+		g := r.running()
 		if g == nil {
-			code := r.games[len(r.games)-1].ExitCode()
-			if len(r.games) > 1 || code == 0 || time.Since(r.opened) > early || r.closedInWindow(ctx) {
+			code := r.list[len(r.list)-1].ExitCode()
+			if len(r.list) > 1 || code == 0 || time.Since(r.opened) > early || r.closedInWindow(ctx) {
 				return nil
 			}
 			why := ""

@@ -62,9 +62,12 @@ type Server struct {
 	// Load builds the launcher of another world, for the world switch; nil
 	// when there is only this one.
 	Load func(world string) (*launch.Launcher, Info, error)
-	// AddToSteam adds a world to the Steam library (Linux) and says what
-	// happened, or what is left for the player to do; nil elsewhere.
+	// AddToSteam adds a world, or with "" the launcher, to the Steam library
+	// (Linux) and says what happened, or what is left for the player to do;
+	// nil elsewhere.
 	AddToSteam func(world string) (note string, err error)
+	// GameModeWindow downloads the window for Game Mode, unless it is there.
+	GameModeWindow func(ctx context.Context, progress func(done, total int64)) error
 	// PickFolder shows the system's folder dialog; nil when there is none.
 	PickFolder func(ctx context.Context, title, start string) (string, error)
 	// Open shows a folder in Explorer; nil means it is not available.
@@ -101,12 +104,13 @@ type Server struct {
 	taskRunning bool
 	// resultAcked is the last result a window has shown.
 	resultAcked int64
-	runner      *client          // the program Steam runs, which opens the game (see runner.go)
+	runners     []*client        // programs Steam runs, which open the game (see runner.go)
 	starts      map[string]start // games it was asked to open, by ID
 }
 
 type client struct {
-	ch chan []byte
+	ch     chan []byte
+	window string // of a runner: the window it shows, by the name it gave it
 }
 
 // L is the launcher of the world the window shows.
@@ -232,7 +236,7 @@ func (s *Server) SwitchWorld(ctx context.Context, id string) error {
 	old.OnChange(nil)
 	old.Close()
 	s.mu.Lock()
-	if s.runner != nil {
+	if s.runner() != nil {
 		l.SetOpenGame(s.openThroughRunner)
 	}
 	s.Info = info
@@ -673,7 +677,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-	c := &client{ch: make(chan []byte, 256)}
+	c := &client{ch: make(chan []byte, 256), window: r.URL.Query().Get("window")}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()

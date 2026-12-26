@@ -1,0 +1,34 @@
+/* Game Mode: the window fills the screen and is used with a controller. The
+   script is pad.js; it adds .pad-on to the control that is highlighted. */
+body[data-gamemode]{padding-bottom:46px}
+body[data-input=pad],body[data-input=pad] *,body[data-input=keys],body[data-input=keys] *{cursor:none!important}
+body[data-gamemode] #browser-system{display:none}
+.pad-on{outline:3px solid #fff1c9!important;outline-offset:3px!important;box-shadow:0 0 0 7px #000b,0 0 24px 8px #ffd98a80!important;scroll-margin:92px 12px 70px}
+summary.pad-on,li.pad-on,tr.pad-on,pre.pad-on{outline-offset:-3px!important;box-shadow:none!important;background:#3a5140}
+label.check.pad-on{border-radius:3px}
+body[data-input=mouse] .pad-on{outline-color:#fff1c966!important;box-shadow:none!important}
+body[data-typing] .pad-on{outline-color:var(--ok)!important}
+
+/* What happened is told where it can be seen. */
+body[data-gamemode] #notice{position:sticky;top:78px;z-index:15}
+
+/* Steam's keyboard covers the lower half of the screen. */
+body[data-typing]{padding-bottom:70vh}
+
+body[data-gamemode] dialog{inset-block:0 46px;max-height:calc(100vh - 62px)}
+body[data-gamemode] dialog::backdrop{background:#030807d9}
+body[data-gamemode][data-typing] dialog{margin-top:6px}
+.browser-body{min-height:0}
+.browser-list{height:min(330px,calc(100vh - 330px))}
+#pad-pick,#pad-closing{max-width:min(560px,94vw);padding:22px 26px 24px}
+#pad-pick h3,#pad-closing h3{font-size:22px;color:var(--gold);margin:0 0 6px}
+#pad-pick .candidates{margin:12px 0 0;padding:6px}
+#pad-pick button[aria-current=true]::after{content:' ✓'}
+.say{white-space:pre-line;overflow-wrap:anywhere}
+#pad-close{padding:8px 12px}
+
+#pad-hints{position:fixed;inset:auto 0 0;margin:0;width:100%;max-width:none;height:46px;padding:0 3%;border:0;border-top:1px solid #efd59042;background:#081512;color:var(--text);font:600 14px/1 system-ui,sans-serif;align-items:center;justify-content:center;gap:22px;overflow:hidden;white-space:nowrap}
+#pad-hints:popover-open{display:flex}
+#pad-hints b{display:inline-grid;place-items:center;min-width:27px;height:27px;padding:0 7px;margin-right:8px;border:1.5px solid var(--gold);border-radius:14px;color:var(--gold);font:700 13px/1 system-ui,sans-serif}
+#pad-hints b[data-button=lb],#pad-hints b[data-button=rb],#pad-hints b[data-button=lt],#pad-hints b[data-button=rt]{border-radius:6px}
+#pad-hints b[data-button=lb],#pad-hints b[data-button=lt]{margin-right:-14px}

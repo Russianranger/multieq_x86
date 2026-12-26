@@ -33,11 +33,9 @@ func buildVersion(t *testing.T, dir, version string) {
 	}
 }
 
-// MultiEQ 0.0.1 updates itself to 0.0.2 while its world runs: the world is
-// saved, both programs are replaced, and the new launcher answers where the
-// old one did, so the window that is open carries on.
-func TestUpdatesItself(t *testing.T) {
-	d := newDeck(t)
+// offerUpdate makes this MultiEQ 0.0.1 and puts 0.0.2 on a stand-in GitHub.
+func (d *deck) offerUpdate() {
+	t := d.t
 	next := t.TempDir()
 	buildVersion(t, d.home, "0.0.1")
 	buildVersion(t, next, "0.0.2")
@@ -79,6 +77,14 @@ func TestUpdatesItself(t *testing.T) {
 	}))
 	t.Cleanup(github.Close)
 	d.env = append(d.env, "MULTIEQ_GITHUB_API="+github.URL)
+}
+
+// MultiEQ 0.0.1 updates itself to 0.0.2 while its world runs: the world is
+// saved, both programs are replaced, and the new launcher answers where the
+// old one did, so the window that is open carries on.
+func TestUpdatesItself(t *testing.T) {
+	d := newDeck(t)
+	d.offerUpdate()
 
 	old := d.keeper()
 	address, _ := desktop.Existing(d.runFile())
@@ -86,7 +92,7 @@ func TestUpdatesItself(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
 	// A window is open, and the world runs.
-	events, err := c.Events(ctx)
+	events, err := c.Events(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}

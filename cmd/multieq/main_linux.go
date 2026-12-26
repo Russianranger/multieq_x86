@@ -18,6 +18,7 @@ import (
 
 	"github.com/Russianranger/multieq_x86/internal/app"
 	"github.com/Russianranger/multieq_x86/internal/desktop"
+	"github.com/Russianranger/multieq_x86/internal/fetch"
 	"github.com/Russianranger/multieq_x86/internal/launch"
 	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/session"
@@ -26,22 +27,29 @@ import (
 )
 
 const linuxUsage = `usage:
-  multieq                   open the launcher window
+  multieq                   open the launcher; in Steam's Game Mode on the whole
+                            screen, for a controller
+  multieq gamemode          the same on a desktop
   multieq play [WORLD]      start a world and its game; what a Steam shortcut runs
   multieq install           add MultiEQ and its worlds to the applications menu
   multieq add-to-steam [WORLD]
-                            add a world to the Steam library
+                            add MultiEQ, or a world, to the Steam library
   multieq -version
 
-WORLD is triptych or takp; without it, the one used last.`
+WORLD is triptych or takp; play without it takes the one used last.`
 
 // platformMain runs the commands of the Linux program. Without one it opens the
 // window on a keeper, which it starts when there is none.
 func platformMain(args []string) (bool, error) {
 	if len(args) == 0 {
+		if steam.GameMode() {
+			return true, forSteam(func(ctx context.Context) error { return gameMode(ctx, "", "") })
+		}
 		return true, openWindow()
 	}
 	switch args[0] {
+	case "gamemode":
+		return true, forSteam(func(ctx context.Context) error { return gameMode(ctx, "", "") })
 	case "-keeper":
 		if len(args) == 3 && args[1] == "-after" {
 			if pid, err := strconv.Atoi(args[2]); err == nil {
@@ -50,7 +58,7 @@ func platformMain(args []string) (bool, error) {
 		}
 		return true, keep()
 	case "play":
-		return true, play(args[1:])
+		return true, forSteam(func(ctx context.Context) error { return play(ctx, args[1:]) })
 	case "install":
 		return true, install()
 	case "add-to-steam":
@@ -70,6 +78,13 @@ func platformMain(args []string) (bool, error) {
 	return true, fmt.Errorf("unknown command %q\n\n%s", args[0], linuxUsage)
 }
 
+// forSteam runs what Steam starts, until it is done or Steam ends it.
+func forSteam(run func(ctx context.Context) error) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stop()
+	return run(ctx)
+}
+
 // setUpWindow adds the system's folder dialog and Steam to the window.
 func setUpWindow(s *web.Server) {
 	s.Info.Deck = steam.Deck()
@@ -84,6 +99,13 @@ func setUpWindow(s *web.Server) {
 		}
 	}
 	s.AddToSteam = addToSteam
+	s.GameModeWindow = func(ctx context.Context, progress func(done, total int64)) error {
+		in, err := app.Locate(app.Options{})
+		if err != nil {
+			return err
+		}
+		return windowShell(in).Install(ctx, &fetch.Downloader{}, progress)
+	}
 }
 
 // keep is the keeper: the launcher without a window. The user's systemd asks
@@ -127,6 +149,9 @@ func openWindow() error {
 		return err
 	}
 	url := desktop.RunFile{Port: c.Port, Token: c.Token}.URL()
+	if _, ok := desktop.FindBrowser(); !ok && windowShell(in).Ready() {
+		return windowShell(in).OpenAlone(url) // the window for Game Mode does here, too
+	}
 	if _, err := desktop.OpenWindow(url, in.UIProfile()); err != nil {
 		return fmt.Errorf("could not open a browser for the window: %w", err)
 	}
@@ -134,7 +159,7 @@ func openWindow() error {
 }
 
 // play is one session from Steam, or from a terminal.
-func play(args []string) error {
+func play(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("play", flag.ContinueOnError)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -145,9 +170,32 @@ func play(args []string) error {
 			return err
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-	defer stop()
+	if !steam.GameMode() {
+		return playWorld(ctx, world, false)
+	}
+	// The system's dialogs are of no use to a controller. The launcher's window
+	// asks for what is missing, and says what went wrong.
+	err := playWorld(ctx, world, true)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errAskInWindow):
+		if gameMode(ctx, world, "") == nil {
+			return nil
+		}
+		return playWorld(ctx, world, false)
+	}
+	if in, e := app.Locate(app.Options{}); e == nil && windowShell(in).Ready() && gameMode(ctx, world, err.Error()) == nil {
+		return nil
+	}
+	return err
+}
+
+// playWorld plays with the system's dialogs. With inWindow it asks nothing, and
+// fails with errAskInWindow when it would have to.
+func playWorld(ctx context.Context, world string, inWindow bool) error {
 	ui := newPlayUI()
+	ui.inWindow = inWindow
 	ui.Show("Starting MultiEQ", -1)
 	defer ui.Hide()
 	var err error
@@ -170,10 +218,16 @@ func play(args []string) error {
 
 // playUI shows a session through the system's dialogs.
 type playUI struct {
-	dialogs   *desktop.Dialogs // nil without a screen
-	window    *desktop.Progress
+	dialogs *desktop.Dialogs // nil without a screen
+	// inWindow leaves questions to the launcher's window for Game Mode.
+	inWindow  bool
 	cancelled chan struct{}
 	once      sync.Once // closes cancelled
+
+	mu      sync.Mutex
+	window  *desktop.Progress
+	leaving *desktop.Progress // it closes in a moment; see HideSoon
+	later   *time.Timer       // it opens in a moment; see ShowLater
 }
 
 func newPlayUI() *playUI {
@@ -183,6 +237,13 @@ func newPlayUI() *playUI {
 }
 
 func (u *playUI) Show(text string, percent int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.show(text, percent)
+}
+
+func (u *playUI) show(text string, percent int) {
+	u.notLater()
 	if u.window == nil {
 		u.window = u.dialogs.Progress("MultiEQ")
 		go func(w *desktop.Progress) {
@@ -193,19 +254,64 @@ func (u *playUI) Show(text string, percent int) {
 	u.window.Show(text, percent)
 }
 
+// ShowLater shows a text unless something else happens within d.
+func (u *playUI) ShowLater(d time.Duration, text string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.notLater()
+	var t *time.Timer
+	t = time.AfterFunc(d, func() {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		if u.later == t {
+			u.show(text, -1)
+		}
+	})
+	u.later = t
+}
+
+func (u *playUI) notLater() {
+	if u.later != nil {
+		u.later.Stop()
+		u.later = nil
+	}
+}
+
 func (u *playUI) Hide() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.notLater()
+	for _, w := range []*desktop.Progress{u.window, u.leaving} {
+		if w != nil {
+			w.Close()
+		}
+	}
+	u.window, u.leaving = nil, nil
+}
+
+// HideSoon closes the window a little later, when the next one covers it.
+func (u *playUI) HideSoon(d time.Duration) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.notLater()
 	if u.window != nil {
-		u.window.Close()
-		u.window = nil
+		u.leaving, u.window = u.window, nil
+		time.AfterFunc(d, u.leaving.Close)
 	}
 }
 
 func (u *playUI) Cancelled() <-chan struct{} { return u.cancelled }
 
-var errNoDialogs = errors.New("open MultiEQ in Desktop Mode once and choose the EverQuest folder there")
+var (
+	errNoDialogs   = errors.New("open MultiEQ in Desktop Mode once and choose the EverQuest folder there")
+	errAskInWindow = errors.New("the launcher's window asks for what is missing")
+)
 
 func (u *playUI) PickClient(ctx context.Context, need, why string, found []string) (string, error) {
 	u.Hide()
+	if u.inWindow {
+		return "", errAskInWindow
+	}
 	if u.dialogs == nil {
 		if len(found) == 1 {
 			return found[0], nil
@@ -234,6 +340,9 @@ func (u *playUI) PickClient(ctx context.Context, need, why string, found []strin
 
 func (u *playUI) Login(ctx context.Context, world, why string) (string, string, error) {
 	u.Hide()
+	if u.inWindow {
+		return "", "", errAskInWindow
+	}
 	if u.dialogs == nil {
 		fmt.Fprintln(os.Stderr, "At the login screen, choose a name and password and sign in twice: the first try creates the account.")
 		return "", "", session.ErrNoDialog
@@ -263,7 +372,7 @@ func install() error {
 }
 
 func entries() []desktop.Entry {
-	list := []desktop.Entry{{ID: "multieq", Name: "MultiEQ", Comment: "Worlds, backups and settings of your EverQuest server"}}
+	list := []desktop.Entry{{ID: "multieq", Name: launcherName, Comment: "Worlds, backups and settings of your EverQuest server"}}
 	for _, w := range launch.Worlds {
 		if w.PackTag() != "" {
 			list = append(list, desktop.Entry{ID: "multieq-" + w.ID, Name: entryName(w), Comment: "Start the " + w.Name + " world and play", Args: []string{"play", w.ID}})
@@ -272,19 +381,16 @@ func entries() []desktop.Entry {
 	return list
 }
 
-// addToSteam puts a world into the menu and into the Steam library, and says
-// how that went. Without a world it is the one used last.
+// addToSteam puts a world, or without one the launcher itself, into the menu
+// and into the Steam library, and says how that went.
 func addToSteam(world string) (string, error) {
-	in, err := app.Locate(app.Options{})
-	if err != nil {
-		return "", err
-	}
-	if world == "" {
-		world = in.WorldID
-	}
-	w, err := launch.FindWorld(world)
-	if err != nil {
-		return "", err
+	id, name := "multieq", launcherName
+	if world != "" {
+		w, err := launch.FindWorld(world)
+		if err != nil {
+			return "", err
+		}
+		id, name = "multieq-"+w.ID, entryName(w)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -294,9 +400,8 @@ func addToSteam(world string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := entryName(w)
 	for _, f := range files {
-		if filepath.Base(f) != "multieq-"+w.ID+".desktop" {
+		if filepath.Base(f) != id+".desktop" {
 			continue
 		}
 		err := desktop.AddToSteam(f)
@@ -305,7 +410,9 @@ func addToSteam(world string) (string, error) {
 		}
 		return "Steam has \"" + name + "\" in its library now, under Non-Steam. If it does not show, restart Steam.", err
 	}
-	return "", fmt.Errorf("%s has no entry for Steam", w.Name)
+	return "", fmt.Errorf("%s has no entry for Steam", name)
 }
+
+const launcherName = "MultiEQ"
 
 func entryName(w *launch.World) string { return "EverQuest: " + w.Name }

@@ -94,7 +94,18 @@ func TestUIDemo(t *testing.T) {
 	if info.System == "linux" {
 		s.Load = load
 		s.AddToSteam = func(world string) (string, error) {
-			return "Steam has \"EverQuest: " + world + "\" in its library now.", nil
+			name := "MultiEQ"
+			if world != "" {
+				name = "EverQuest: " + world
+			}
+			return "Steam has \"" + name + "\" in its library now.", nil
+		}
+		s.GameModeWindow = func(ctx context.Context, progress func(done, total int64)) error {
+			for i := range int64(20) {
+				progress(i*6_000_000, 120_000_000)
+				time.Sleep(100 * time.Millisecond)
+			}
+			return ctx.Err()
 		}
 		s.PickFolder = func(context.Context, string, string) (string, error) { return takp, nil }
 	}
