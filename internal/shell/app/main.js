@@ -51,7 +51,11 @@ app.whenReady().then(() => {
 
   // The launcher may be a moment behind, or restarting after an update.
   page.on('did-fail-load', (_e, _code, _text, _url, isMain) => { if (isMain) setTimeout(() => page.loadURL(want.url), 1000); });
-  page.on('render-process-gone', () => setTimeout(() => page.loadURL(want.url), 1000));
+  let gone = 0;
+  page.on('render-process-gone', () => {
+    if (++gone > 3) app.exit(1); // the program that opened this window knows what to do
+    else setTimeout(() => page.loadURL(want.url), 1000);
+  });
   page.loadURL(want.url);
 });
 app.on('window-all-closed', () => app.quit());

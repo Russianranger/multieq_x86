@@ -214,6 +214,9 @@ func (r *Reader) Run(ctx context.Context, press func(Event)) {
 		}
 	}
 	scan()
+	if len(told) == 0 && r.Note != nil {
+		r.Note("No controller was found. One that is connected later is used, too.")
+	}
 	tick := time.NewTicker(r.Every)
 	defer tick.Stop()
 	for {

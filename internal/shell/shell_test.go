@@ -107,4 +107,11 @@ func TestRefusesAnotherFile(t *testing.T) {
 	if err := s.Install(t.Context(), &fetch.Downloader{Retries: 1}, nil); err == nil || s.Ready() {
 		t.Fatalf("a file with another checksum was taken: %v", err)
 	}
+	// The one that an earlier MultiEQ used does until there is a new one.
+	old := filepath.Join(s.Dir, "electron-1.2.3", "electron")
+	os.MkdirAll(filepath.Dir(old), 0o755)
+	os.WriteFile(old, []byte("#!/bin/sh\n"), 0o755)
+	if err := s.Install(t.Context(), &fetch.Downloader{Retries: 1}, nil); err != nil || !s.Ready() || s.program() != old {
+		t.Errorf("without the new one: %v, %q", err, s.program())
+	}
 }

@@ -230,11 +230,19 @@ Tested by building and running it, on Linux without a graphics card:
 - setting up TAKP and playing both worlds with all system folders read-only, as
   SteamOS has them;
 - the folder search, the window and the dialogs, with stand-ins for the game
-  clients.
+  clients;
+- MultiEQ in Game Mode, on Arch Linux under gamescope, the program that shows
+  the windows there, with a virtual controller like the one Steam makes:
+  changing the world, making an account, starting the game, buttons that are
+  meant for the game, MultiEQ again after it, and closing. Steam and the game
+  were stand-ins. Every control of every page can be reached with the D-pad;
+- MultiEQ updating itself from a stand-in release while a world runs, on the
+  desktop and in Game Mode.
 
 Not tested yet, because it needs a Deck and the game:
 
 - the game's picture, sound and frame rate, and which Proton suits each client
   best;
 - signing in and playing;
-- Game Mode itself, **Add to Steam** and sleep.
+- Game Mode on a Deck itself: MultiEQ's window on its graphics chip, its own
+  controls through Steam, Steam's keyboard, **Add to Steam** and sleep.

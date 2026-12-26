@@ -350,6 +350,8 @@ for (const b of document.querySelectorAll('[data-open]')) b.addEventListener('cl
 let S = null;
 let busy = false;
 function applyState(st) {
+  // After the game, "EverQuest is opening" is old news.
+  if (gameOpen() && !st.snapshot.client.running && !/error|warn/.test($('notice').className)) $('notice').hidden = true;
   S = st;
   busy = st.activity.busy;
   const s = st.snapshot;

@@ -19,6 +19,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/session"
 	"github.com/Russianranger/multieq_x86/internal/shell"
+	"github.com/Russianranger/multieq_x86/internal/steam"
 )
 
 // gameMode shows the launcher on the whole screen, for a controller, and opens
@@ -72,7 +73,10 @@ func gameMode(ctx context.Context, world, say string) error {
 				r.Run(ctx, press)
 			},
 			Keyboard: func(k session.Keyboard) {
-				if err := desktop.SteamLink(ctx, keyboardLink(k)); err != nil {
+				if !steam.GameMode() {
+					return // this would start Steam
+				}
+				if err := desktop.SteamLink(ctx, keyboardLink(k)); err != nil && k.Open {
 					c.Log(ctx, fmt.Sprintf("Steam's keyboard did not open: %v.", err))
 				}
 			},

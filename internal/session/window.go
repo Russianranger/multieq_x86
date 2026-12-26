@@ -75,6 +75,7 @@ func (w *Window) Run(ctx context.Context) error {
 		return err
 	}
 	defer func() { win.Stop(3 * time.Second) }()
+	w.Client.Log(ctx, "MultiEQ is open in its window for Game Mode.")
 	opened, crashes := time.Now(), 0
 	leaving, updated := false, false
 	for {
@@ -97,10 +98,11 @@ func (w *Window) Run(ctx context.Context) error {
 			if err := w.last(ctx, g, events); err != nil {
 				return err
 			}
-			if win, err = w.open(ctx, name); err != nil {
+			next, err := w.open(ctx, name)
+			if err != nil {
 				return err
 			}
-			opened = time.Now()
+			win, opened = next, time.Now()
 		case ev, ok := <-events:
 			switch {
 			case !ok && updated:

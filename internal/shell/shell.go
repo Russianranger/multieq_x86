@@ -44,23 +44,40 @@ type Shell struct {
 	URL, Sum string
 }
 
-func (s *Shell) folder() string  { return filepath.Join(s.Dir, "electron-"+version) }
-func (s *Shell) program() string { return filepath.Join(s.folder(), "electron") }
+func (s *Shell) folder() string { return filepath.Join(s.Dir, "electron-"+version) }
+
+// program is the window's program: this version's, or an earlier one's as long
+// as that is all there is. It is empty without either.
+func (s *Shell) program() string {
+	earlier, _ := filepath.Glob(filepath.Join(s.Dir, "electron-*[0-9]", "electron"))
+	for _, p := range append([]string{filepath.Join(s.folder(), "electron")}, earlier...) {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+			return p
+		}
+	}
+	return ""
+}
 
 // Log is where the window's program writes.
 func (s *Shell) Log() string { return filepath.Join(s.Dir, "window.log") }
 
 // Ready reports whether the window can be opened without a download.
-func (s *Shell) Ready() bool {
-	fi, err := os.Stat(s.program())
-	return err == nil && fi.Mode().IsRegular()
-}
+func (s *Shell) Ready() bool { return s.program() != "" }
 
-// Install downloads the program, unless it is there. progress may be nil.
+// Install downloads the program, unless it is there. It succeeds without the
+// newest one when an earlier one is there. progress may be nil.
 func (s *Shell) Install(ctx context.Context, d *fetch.Downloader, progress fetch.Progress) error {
-	if s.Ready() {
+	if _, err := os.Stat(filepath.Join(s.folder(), "electron")); err == nil {
 		return nil
 	}
+	err := s.install(ctx, d, progress)
+	if err != nil && ctx.Err() == nil && s.Ready() {
+		return nil
+	}
+	return err
+}
+
+func (s *Shell) install(ctx context.Context, d *fetch.Downloader, progress fetch.Progress) error {
 	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
 		return err
 	}
