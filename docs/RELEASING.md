@@ -84,18 +84,33 @@ attached.
 ## Launcher
 
 Push a tag `launcher-v<version>` (for example `launcher-v0.2.0`). The
-*Launcher* workflow tests on Linux and Windows, builds `MultiEQ.exe` and
-`multieqctl.exe` with that version, and publishes them as the repository's
-latest release, so
+*Launcher* workflow tests on Linux and Windows, builds `MultiEQ.exe`,
+`multieqctl.exe` and, for Linux, `MultiEQ-linux-x86_64.tar.gz` with that
+version, and publishes them as the repository's latest release, so
 `https://github.com/Russianranger/multieq_x86/releases/latest/download/MultiEQ.exe`
 always gets the newest launcher.
 
+A version with something after a dash, such as `launcher-v0.4.0-test.1`, is a
+test version: it is published as a pre-release, the latest release stays the
+one it was, and only launchers that are test versions themselves are offered
+it.
+
 Launchers already installed find the release by themselves (Play page,
-**Update and restart**): the updater takes `MultiEQ.exe` from the release
-GitHub marks as the latest and checks it against GitHub's SHA-256 of the
-file, or against `MultiEQ.exe.sha256`, which the workflow attaches too. Keep
-the tag format: the updater reads the version from it, and a downloaded
-`MultiEQ.exe` must print that same version for `-version`.
+**Update and restart**): the updater takes the file for its system from the
+release GitHub marks as the latest and checks it against GitHub's SHA-256 of the
+file, or against the `.sha256` file beside it, which the workflow attaches too.
+Keep the tag format: the updater reads the version from it, and a downloaded
+program must print that same version for `-version`.
+
+### Game Mode
+
+The *Game Mode* workflow (`.github/workflows/gamemode.yml`) plays an evening on
+the Steam Deck without one: the launcher in its real window, under gamescope on
+Arch Linux, used with a virtual controller, with stand-ins for Steam and
+EverQuest (`TestUnderGamescope` in `cmd/multieq`). It prints its pictures at the
+end of the log as base64. To move to a newer Electron, change the version, the
+checksum (from its `SHASUMS256.txt`) and the size in `internal/shell/shell.go`,
+and let this workflow run.
 
 The executables are not code-signed, so SmartScreen (and Smart App Control,
 where it is on) warns about them. Signing needs a certificate, for example

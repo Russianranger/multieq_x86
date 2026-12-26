@@ -13,7 +13,8 @@ On Windows, only the **Triptych (TRASC Custom)** world is available for now;
 Traditional EQEmu and TAKP are listed as coming later.
 
 A version for the **Steam Deck** and other Linux computers, with the Triptych
-and the TAKP world, is being made: [docs/STEAMOS.md](docs/STEAMOS.md).
+and the TAKP world, used with the controller in Game Mode, is being made:
+[docs/STEAMOS.md](docs/STEAMOS.md).
 
 ## For the player
 
@@ -76,7 +77,8 @@ yourself, turn off **Install server updates when I press Play** under
 Advanced → Manage → Updates & builds; the page then offers **Review update**. When a new MultiEQ is published, the Play page offers
 **Update and restart**: MultiEQ downloads the new `MultiEQ.exe`, checks it,
 puts it in place of the old one and opens again. The same is under
-**Manage → Updates & builds**, with **Check for a new MultiEQ**.
+**Manage → Updates & builds**, with **Check for a new MultiEQ**. (The Linux
+version does the same with its two programs.)
 
 ### The window
 

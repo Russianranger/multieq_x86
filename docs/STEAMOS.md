@@ -11,7 +11,8 @@ The servers and the database are native Linux programs. Only the game itself
 is a Windows program; it runs through the Proton that Steam installs. Nothing
 is installed into SteamOS and nothing needs an administrator password, so
 system updates do not remove anything. After the first setup it all works
-without a network.
+without a network. In Game Mode the whole launcher is used
+[with the controller](#in-game-mode-with-the-controller).
 
 This is new and has not been released. [What has been tested](#what-has-been-tested)
 says how far it got.
@@ -45,8 +46,11 @@ Mode, signed in to GitHub:
    asks for the account name and password you want to sign in with. The first
    start of Triptych downloads about 1 GB of maps and takes a few minutes;
    later starts take seconds.
-5. Press **Add to Steam**. From then on the world is in your library as
-   **EverQuest: Triptych** or **EverQuest: TAKP**, also in Game Mode.
+5. Press **Add MultiEQ to Steam**. From then on MultiEQ is in your library
+   under Non-Steam, and works in Game Mode. This downloads its window for Game
+   Mode once (about 120 MB). Under **Settings → Client**, each world can get an
+   entry of its own as well (**EverQuest: Triptych**, **EverQuest: TAKP**), which
+   starts the world and the game at once.
 
 Steam needs a Proton version. If MultiEQ says there is none: in Steam's
 Library, turn on **Tools** in the filter, search for Proton and install the
@@ -66,22 +70,58 @@ Copy the whole client folder to the Deck first, into your home folder (such as
 - **Browse…** opens a folder browser that marks EverQuest folders the same
   way. Its **System dialog…** button opens the desktop's own dialog, which
   also reaches hidden folders.
-- Started from Steam with nothing chosen yet, MultiEQ asks with the system's
-  dialogs instead, and asks again when a folder does not fit.
+- A world's own entry in Steam asks for a missing folder or account in
+  MultiEQ's window in Game Mode, and with the system's dialogs on the desktop.
 - From a terminal: `~/MultiEQ/multieqctl -world takp clients` lists what it
   finds, and `-client <folder>` chooses one.
 
 Each world remembers its own folder. Every file MultiEQ changes there is kept
 first, and **Settings → Client → Restore original files** puts them back.
 
-## Playing from Steam and Game Mode
+## In Game Mode, with the controller
 
-Start the entry in your library. A small window shows what happens until the
-game opens; when you leave the game, it stays until the world is saved.
+Start **MultiEQ** in your library. It fills the screen, and a bright frame
+shows which control is chosen. The bar at the bottom says what the buttons do
+at that moment.
 
-- Leave the entry's compatibility setting off. MultiEQ is a Linux program and
-  starts Proton for the game itself. **Settings → Client** in MultiEQ's window
-  has the Proton version.
+| Button | What it does |
+| --- | --- |
+| D-pad or left stick | go to the next control |
+| A | choose it |
+| B | go back; on the first page, close MultiEQ |
+| Right stick | scroll |
+| X | help |
+| Y | the Advanced view, and back |
+| L1, R1 and L2, R2 | the pages and the areas of the Advanced view |
+| Menu (☰) | stop or restart the world, change the world, close MultiEQ |
+| View (⧉) | change the world |
+
+- **Playing.** Press A on **Play**. The game takes the screen when it is ready,
+  and MultiEQ is there again after it. When you close MultiEQ, it saves the
+  world first.
+- **Typing.** A on a text field opens Steam's keyboard. If it does not, press
+  STEAM + X. Enter goes on to the next field; B ends typing.
+- **Choosing a folder.** A opens a folder, X goes up, Y takes the one that is
+  shown.
+- **The touchscreen, the trackpads and a mouse** work as well.
+- **Controller layouts.** Steam gives an entry one layout, for MultiEQ and the
+  game together. With Steam's gamepad layout MultiEQ reads the controller
+  itself. EverQuest needs keys and a mouse; with the layout
+  [below](#controls), the same buttons do the same things in MultiEQ, because
+  it knows those keys. So do the arrow keys, Enter and Esc.
+- **A television** is fine: the page grows with the screen.
+
+The window is a small browser without anything around it (Electron, from its
+makers' releases on GitHub). It is in `~/MultiEQ/window`, takes 275 MB there, and
+talks to nobody but MultiEQ.
+
+## Playing from Steam
+
+- A world's own entry shows a small window with what happens until the game
+  opens; when you leave the game, it stays until the world is saved.
+- Leave the compatibility setting of the entries off. MultiEQ is a Linux
+  program and starts Proton for the game itself. **Settings → Client** in
+  MultiEQ's window has the Proton version.
 - **Exit game is safe.** Steam ends everything it started at once, and a
   server would lose the last minutes that way. So the server and the database
   do not run below Steam: they are a service of your user account, which
@@ -119,6 +159,19 @@ launcher, to copy into Steam Input:
 
 Steam + X opens the keyboard, for the login screen and for chat.
 
+## Updates
+
+MultiEQ looks for a new version of itself when it starts and offers **Update and
+restart**, in Game Mode too: it downloads the new version from GitHub, checks it,
+saves and stops a world that runs, puts both programs (`multieq` and
+`multieqctl`) in place of the old ones and carries on in the same window. If
+something fails, the old ones stay. **Play** installs newer servers as it does on
+Windows. A test version of MultiEQ (such as 0.4.0-test.1) is offered newer test
+versions; others are offered regular releases only.
+
+MultiEQ can do this wherever it may write to its own folder, which is anywhere in
+your home folder. Until there is a release there is nothing to update to.
+
 ## Your worlds
 
 Everything is in `~/MultiEQ`: `worlds/triptych` and `worlds/takp` hold each
@@ -147,6 +200,12 @@ To remove MultiEQ, use **Restore original files** first, then delete
 
 - **The game closes right after it opens.** What Proton said is in `game.log`
   (Settings → Logs). Try another Proton version under Settings → Client.
+- **MultiEQ does not open in Game Mode.** It says so in a dialog; the reason
+  may be in `~/MultiEQ/window/window.log`. In Desktop Mode it opens in a browser,
+  and the worlds' own entries work without this window.
+- **The controller does nothing in MultiEQ.** Use the touchscreen to look at
+  Advanced → Settings → Logs: near the start it says which controller MultiEQ
+  uses, or why it cannot read one.
 - **Characters do not move or do not show.** The game needs Microsoft's DirectX
   9 helper files; MultiEQ downloads them once from Microsoft and puts them
   beside `eqgame.exe`. If the Deck was offline at that moment, connect it and

@@ -88,8 +88,10 @@ sleep 2
 	}
 	shot := func(name string) {
 		if dir := os.Getenv("MULTIEQ_SHOTS"); dir != "" {
-			time.Sleep(700 * time.Millisecond)
+			time.Sleep(3 * time.Second)
 			in("gamescopectl", "screenshot", filepath.Join(dir, name+".png"))
+			_, id, _ := strings.Cut(in("xprop", "-root", "GAMESCOPE_FOCUSED_WINDOW"), "= ")
+			t.Logf("%s: %s", name, in("magick", "import", "-window", strings.TrimSpace(id), filepath.Join(dir, name+"-x.png")))
 			time.Sleep(time.Second)
 		}
 	}

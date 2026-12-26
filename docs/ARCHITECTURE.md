@@ -19,6 +19,7 @@
 | `internal/eqclient`, `internal/spellbook` | the EverQuest clients (which one is in a folder), game folder preparation and the `eqgame.exe` patch |
 | `internal/procs` | hidden server processes in a job object (Windows) or found through `/proc` (Linux) |
 | `internal/session` | Linux: playing from Steam, the keeper and the runner |
+| `internal/shell`, `internal/pad` | Linux: the window for Game Mode, and the controllers |
 | `internal/steam`, `internal/directx` | Linux: Steam's folders and Proton versions, Microsoft's D3DX files |
 | `packaging/`, `.github/workflows/server-pack.yml`, `linux.yml` | how server packs are built |
 
@@ -337,6 +338,33 @@ starts while the last world still saves waits for it.
 `multieq` without arguments opens the window on the keeper, in a Chromium-based
 browser as an app window or in the default browser.
 
+**Game Mode.** There (`XDG_CURRENT_DESKTOP=gamescope`, or Steam's Big Picture)
+`multieq` is a runner that shows the page itself (`cmd/multieq/gamemode_linux.go`,
+`session.Window`). It stays as long as its window and any game it opened, so Steam
+does too.
+
+- *The window* (`internal/shell`) is Electron with a script of some 60 lines:
+  one page, full screen, no way to another address. It is pinned by version and
+  SHA-256 and downloaded into `window/` when it is first needed. gamescope finds
+  out whose window something is by walking up from its process to Steam's
+  `reaper`, and among the windows of one entry it shows the one that was mapped
+  last: the game covers the launcher, which is there again after it. If the
+  window fails, a browser that is installed takes its place, and if there is
+  none, a dialog says so.
+- *The controller* (`internal/pad`) is read from `/dev/input` as games do it,
+  Steam's virtual one (28de:11ff) before any other. Browsers often do not see
+  it. What happens goes from the runner to the keeper (`/api/runner/pad`) and on
+  to the page as an event; the page ignores it while it does not have the focus,
+  because then it is meant for the game.
+- *The page* gets `?gamemode=<name>` and loads `pad.js`, which highlights one
+  control and moves between those that are visible by where they are on the
+  screen, so the rest of the page knows nothing of it. Lists open inside the
+  page, since a system list is a window of its own. The name connects the page
+  with its runner: Steam's keyboard (`steam://open/keyboard`) and closing the
+  window are things only the runner can do.
+- A world's own entry (`multieq play takp`) uses zenity to show its progress, and
+  the window to ask for something or to say what went wrong.
+
 **Processes** are found through `/proc`, Windows programs under Wine included
 (by their name and working folder). There is no job object: children get
 SIGKILL when the thread that started them ends (`Pdeathsig`), except MariaDB,
@@ -380,6 +408,20 @@ launcher's job object with `-restart-after <pid>`; it waits for the old
 launcher to exit (which releases the window lock), opens its own window and
 removes `MultiEQ.exe.old`. The old window is told to close. If the new
 program cannot be started, the old one is put back.
+
+On Linux the release's file is `MultiEQ-linux-x86_64.tar.gz` with two programs,
+`multieq` and `multieqctl`, and both are replaced together: the new files are
+written beside them, checked the same way (64-bit x86 programs that print the
+release's version), the old ones get a second name (`.old`) and the new ones
+take their place in one step each. The new keeper is started as a service like
+the first, waits for the old one to save and end, and takes over its port and
+token (`run/next.json`, readable by the user only). So the page that is open
+finds it at the same address and loads itself again. In Game Mode the runner
+then turns into the new version too (`exec`), and Steam goes on following it.
+
+A test version (`0.4.0-test.1`) and a development build also take pre-releases
+into account; other versions do not. Releases without a file for the system are
+passed over, so older ones that have only `MultiEQ.exe` do no harm.
 
 ## Building the client add-on
 
