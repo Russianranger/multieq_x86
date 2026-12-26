@@ -120,6 +120,8 @@ type Launcher struct {
 	dbIdleAt    time.Time
 	services    []*procs.Proc
 	games       []*procs.Proc
+	gameClosed  bool // by the player, with StopClient
+	wineMu      sync.Mutex
 	openGame    OpenGame // who starts the game; nil: this process
 	logFile     *os.File
 	onChange    func()
@@ -229,8 +231,12 @@ func rotateLog(path string, limit int64) {
 	}
 }
 
-// Close releases the launcher's log file.
+// Close ends what is left of a closed game and releases the launcher's log
+// file.
 func (l *Launcher) Close() {
+	l.wineMu.Lock() // the one that follows the game may be at it
+	l.endWine()
+	l.wineMu.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.logFile != nil {

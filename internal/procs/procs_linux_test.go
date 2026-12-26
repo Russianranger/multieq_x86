@@ -252,3 +252,47 @@ func TestRemovable(t *testing.T) {
 		t.Fatalf("Drives = %q", d)
 	}
 }
+
+// EndWine closes the programs of one Wine prefix and no others.
+func TestEndWine(t *testing.T) {
+	dir := t.TempDir()
+	sleep, err := os.ReadFile("/bin/sleep")
+	if err != nil {
+		t.Skip("no sleep program")
+	}
+	start := func(name, prefix string) *exec.Cmd {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, sleep, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command(p, "60")
+		c.Args[0] = "sleep" // where one program is many, the name chooses
+		c.Env = []string{"A=B", "WINEPREFIX=" + prefix}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Process.Kill() })
+		go c.Wait()
+		return c
+	}
+	mine := filepath.Join(dir, "proton", "pfx")
+	server, game, other := start("wineserver", mine+"/"), start("eqgame.exe", mine), start("another.exe", filepath.Join(dir, "elsewhere", "pfx"))
+	time.Sleep(200 * time.Millisecond)
+	names := EndWine(mine, 300*time.Millisecond)
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"eqgame.exe", "wineserver"}) {
+		t.Errorf("ended %q", names)
+	}
+	for what, c := range map[string]*exec.Cmd{"Wine's server": server, "the game": game} {
+		if !WaitExit(c.Process.Pid, 5*time.Second) {
+			t.Errorf("%s still runs", what)
+		}
+	}
+	if !alive(other.Process.Pid) {
+		t.Error("a program of another prefix was ended")
+	}
+	if names := EndWine(mine, time.Second); len(names) != 0 {
+		t.Errorf("the second time: %q", names)
+	}
+}

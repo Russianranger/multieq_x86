@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/buildinfo"
 	"github.com/Russianranger/multieq_x86/internal/directx"
@@ -83,7 +85,7 @@ func (l *Launcher) gameStart(dir string) (GameStart, error) {
 	if err != nil {
 		return GameStart{}, err
 	}
-	c, err := s.Command(tool, steam.Run{Exe: exe, Args: kind.Args, Prefix: l.Paths.Proton(), Overrides: kind.Overrides})
+	c, err := s.Command(tool, steam.Run{Exe: exe, Args: kind.Args, Prefix: l.Paths.Proton(), Overrides: kind.Overrides, Beside: l.GamesRunning() > 0})
 	if err != nil {
 		return GameStart{}, err
 	}
@@ -91,6 +93,19 @@ func (l *Launcher) gameStart(dir string) (GameStart, error) {
 }
 
 const gameLog = "game.log"
+
+// endWine ends what is left of the last game in the world's Wine prefix, unless
+// a game is open. l.wineMu keeps it from meeting one that opens right now.
+func (l *Launcher) endWine() {
+	if !l.usesProton() || l.GamesRunning() > 0 {
+		return
+	}
+	// Wine's helpers stay for a moment after every game; only a game that
+	// lost its Proton is worth a line.
+	if slices.Contains(procs.EndWine(filepath.Join(l.Paths.Proton(), "pfx"), 5*time.Second), eqclient.ExeName) {
+		l.logf("Closed EverQuest, which was left from the last session.")
+	}
+}
 
 // Protons lists the Proton versions Steam has, best first (Linux).
 func (l *Launcher) Protons() []steam.Tool {

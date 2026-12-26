@@ -112,6 +112,7 @@ type ClientView struct {
 	Spells   bool   `json:"spells"`
 	Eqhost   string `json:"eqhost"`
 	Running  int    `json:"running"`
+	Closed   bool   `json:"closed"` // the last game was closed with StopClient
 	CardData bool   `json:"cardData"`
 }
 
@@ -237,7 +238,7 @@ func (l *Launcher) Snapshot() Snapshot {
 	if games == 0 && dir != "" && l.gameRunningIn(dir) {
 		games = 1
 	}
-	s.Client = ClientView{Dir: dir, Running: games, CardData: l.CardDataReady()}
+	s.Client = ClientView{Dir: dir, Running: games, Closed: l.closedByPlayer(), CardData: l.CardDataReady()}
 	if dir != "" {
 		c := l.checkClient(dir)
 		s.Client.Valid, s.Client.Fits, s.Client.Has, s.Client.Patched, s.Client.Problem = c.valid, c.fits, c.has, c.patched, c.problem

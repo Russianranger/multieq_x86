@@ -17,6 +17,7 @@ import (
 	"github.com/Russianranger/multieq_x86/internal/desktop"
 	"github.com/Russianranger/multieq_x86/internal/launch/launchtest"
 	"github.com/Russianranger/multieq_x86/internal/procs"
+	"github.com/Russianranger/multieq_x86/internal/session"
 	"github.com/Russianranger/multieq_x86/internal/state"
 )
 
@@ -245,6 +246,48 @@ func TestLeavingTheGameSavesTheWorld(t *testing.T) {
 	}
 	if !strings.Contains(d.log(), "The server is stopped") {
 		t.Errorf("play ended before the world was saved:\n%s", d.log())
+	}
+	d.saved()
+}
+
+// A second EverQuest window opens beside the first, and the session lasts until
+// both are closed.
+func TestTwoWindows(t *testing.T) {
+	d := newDeck(t)
+	d.keeper()
+	play := exec.Command(d.program, "play", "takp")
+	play.Env, play.Stdout, play.Stderr = d.env, &d.out, &d.out
+	if err := play.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- play.Wait() }()
+	d.wait("the game", time.Minute, func() bool { return d.read("game.pid") != "" })
+	first := d.read("game.pid")
+	var r desktop.RunFile
+	b, _ := os.ReadFile(d.runFile())
+	json.Unmarshal(b, &r)
+	keeper := session.Client{Port: r.Port, Token: r.Token}
+	d.wait("the second window", time.Minute, func() bool {
+		return keeper.Call(t.Context(), "POST", "/api/client/start", struct{}{}, nil) == nil
+	})
+	d.wait("the second window", time.Minute, func() bool { return d.read("game.pid") != first })
+	if got := strings.TrimSpace(d.read("game.args")); !strings.HasPrefix(got, "run ") {
+		t.Errorf("the second window was started with %q: Proton would wait for the first to close", got)
+	}
+	second, _ := strconv.Atoi(strings.Fields(d.read("game.pid"))[0])
+	syscall.Kill(second, syscall.SIGKILL)
+	select {
+	case err := <-ended:
+		t.Fatalf("play ended with one window open: %v\n%s", err, d.out.String())
+	case <-time.After(3 * time.Second):
+	}
+	if strings.Contains(d.log(), "The server is stopped") {
+		t.Error("the server stopped with one window open")
+	}
+	d.write(filepath.Join(d.home, "leave"), "", 0o644)
+	if err := <-ended; err != nil {
+		t.Errorf("play ended with %v\n%s", err, d.out.String())
 	}
 	d.saved()
 }

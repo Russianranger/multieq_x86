@@ -128,6 +128,9 @@ type Run struct {
 	// Overrides says which of the program's own DLLs to use rather than
 	// Wine's: Wine's WINEDLLOVERRIDES.
 	Overrides string
+	// Beside opens it next to a program that runs in the prefix already.
+	// Otherwise Proton waits until everything in the prefix has ended.
+	Beside bool
 }
 
 // Command is how to start a program: Env is added to the environment.
@@ -148,7 +151,11 @@ func (s *Steam) Command(t Tool, r Run) (Command, error) {
 	if err != nil {
 		return Command{}, fmt.Errorf("%s is damaged (toolmanifest.vdf): %w", t.Name, err)
 	}
-	argv, err := commandLine(t.Dir, doc)
+	verb := "waitforexitandrun" // what Steam uses for the first start of a game
+	if r.Beside {
+		verb = "run"
+	}
+	argv, err := commandLine(t.Dir, doc, verb)
 	if err != nil {
 		return Command{}, fmt.Errorf("%s: %w", t.Name, err)
 	}
@@ -167,7 +174,7 @@ func (s *Steam) Command(t Tool, r Run) (Command, error) {
 		if err != nil {
 			return Command{}, fmt.Errorf("the Steam Linux Runtime is damaged (toolmanifest.vdf): %w", err)
 		}
-		outer, err := commandLine(dir, rdoc)
+		outer, err := commandLine(dir, rdoc, verb)
 		if err != nil {
 			return Command{}, fmt.Errorf("the Steam Linux Runtime: %w", err)
 		}
@@ -189,12 +196,9 @@ func (s *Steam) Command(t Tool, r Run) (Command, error) {
 	return Command{Program: argv[0], Args: argv[1:], Env: env}, nil
 }
 
-// verb makes Proton wait until the game has ended, as Steam does.
-const verb = "waitforexitandrun"
-
 // commandLine reads the command of a tool's manifest: "/proton %verb%", with
 // the path inside the tool's folder.
-func commandLine(dir string, doc *Node) ([]string, error) {
+func commandLine(dir string, doc *Node, verb string) ([]string, error) {
 	line := doc.Text("manifest", "commandline")
 	if !strings.HasPrefix(line, "/") {
 		return nil, errors.New("its manifest has no command")

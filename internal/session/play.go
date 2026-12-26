@@ -52,11 +52,21 @@ var (
 type runner struct {
 	*Play
 	events <-chan Event
-	last   int64 // the newest result seen
-	game   *procs.Proc
-	log    string // where the game's output goes
+	last   int64         // the newest result seen
+	games  []*procs.Proc // the game's windows, oldest first
+	log    string        // where the game's output goes
 	opened time.Time
 	state  state
+}
+
+// game is a window of the game that is open, or nil.
+func (r *runner) game() *procs.Proc {
+	for _, g := range r.games {
+		if !g.Exited() {
+			return g
+		}
+	}
+	return nil
 }
 
 // Run starts the world and the game, waits for the player to leave it and for
@@ -197,7 +207,7 @@ func (r *runner) task(ctx context.Context, path string, req any) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-cancelled:
-			if r.game != nil {
+			if len(r.games) > 0 {
 				cancelled = nil // the window closed for the game
 				continue
 			}
@@ -249,7 +259,7 @@ func (r *runner) handle(ctx context.Context, ev Event) *result {
 }
 
 func (r *runner) show(a activity) {
-	if !a.Busy || r.game != nil && !r.game.Exited() {
+	if !a.Busy || r.game() != nil {
 		return
 	}
 	text := a.Status
@@ -278,7 +288,7 @@ func (r *runner) startGame(ctx context.Context, data []byte) {
 	if err != nil {
 		answer["error"] = err.Error()
 	} else {
-		r.game, r.log, r.opened = g, req.Log, time.Now()
+		r.games, r.log, r.opened = append(r.games, g), req.Log, time.Now()
 		answer["pid"] = g.Pid()
 	}
 	if err := r.Client.Call(ctx, "POST", "/api/runner/opened", answer, nil); err != nil && g != nil {
@@ -290,25 +300,29 @@ func (r *runner) startGame(ctx context.Context, data []byte) {
 // failed start rather than a player who left.
 const early = 20 * time.Second
 
-// playing waits until the player has left the game.
+// playing waits until the player has left the game: all of its windows.
 func (r *runner) playing(ctx context.Context) error {
-	if r.game == nil {
+	if len(r.games) == 0 {
 		return errors.New("the game was not opened")
 	}
 	events := r.events
 	for {
+		g := r.game()
+		if g == nil {
+			code := r.games[len(r.games)-1].ExitCode()
+			if len(r.games) > 1 || code == 0 || time.Since(r.opened) > early || r.closedInWindow(ctx) {
+				return nil
+			}
+			why := ""
+			if r.log != "" {
+				why = " What Proton said is in " + r.log + "."
+			}
+			return fmt.Errorf("EverQuest closed right after it opened (exit code %d).%s", code, why)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-r.game.Done():
-			if code := r.game.ExitCode(); code != 0 && time.Since(r.opened) < early {
-				why := ""
-				if r.log != "" {
-					why = " What Proton said is in " + r.log + "."
-				}
-				return fmt.Errorf("EverQuest closed right after it opened (exit code %d).%s", code, why)
-			}
-			return nil
+		case <-g.Done():
 		case ev, ok := <-events:
 			if !ok {
 				events = nil // the keeper has gone; the player still plays
@@ -317,6 +331,13 @@ func (r *runner) playing(ctx context.Context) error {
 			r.handle(ctx, ev)
 		}
 	}
+}
+
+// closedInWindow reports whether the player closed the game with MultiEQ's
+// window, which ends it with an error code too.
+func (r *runner) closedInWindow(ctx context.Context) bool {
+	s, err := r.Client.state(ctx)
+	return err == nil && s.Snapshot.Client.Closed
 }
 
 // saveLimit is longer than a stop may take: zones get 90 seconds to save.

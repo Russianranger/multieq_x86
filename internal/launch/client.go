@@ -341,6 +341,7 @@ func (l *Launcher) StartClient(ctx context.Context) error {
 // StopClient closes every EverQuest window the launcher opened.
 func (l *Launcher) StopClient() int {
 	l.mu.Lock()
+	l.gameClosed = true
 	games := append([]*procs.Proc(nil), l.games...)
 	l.mu.Unlock()
 	n := 0
@@ -359,6 +360,12 @@ func (l *Launcher) StopClient() int {
 	}
 	l.changed()
 	return n
+}
+
+func (l *Launcher) closedByPlayer() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.gameClosed
 }
 
 // FocusGame brings an open EverQuest window to the front.
@@ -384,6 +391,7 @@ func (l *Launcher) startGame() error {
 	l.status("Opening EverQuest")
 	l.mu.Lock()
 	open := l.openGame
+	l.gameClosed = false
 	l.mu.Unlock()
 	if open == nil {
 		open = func(s GameStart) (*procs.Proc, error) { return procs.Start(s.Spec(os.Environ())) }
@@ -391,13 +399,18 @@ func (l *Launcher) startGame() error {
 	if start.Log != "" {
 		rotateLog(start.Log, 5<<20)
 	}
+	l.wineMu.Lock()
+	l.endWine()
 	g, err := open(start)
+	if err == nil {
+		l.mu.Lock()
+		l.games = append(l.games, g)
+		l.mu.Unlock()
+	}
+	l.wineMu.Unlock()
 	if err != nil {
 		return err
 	}
-	l.mu.Lock()
-	l.games = append(l.games, g)
-	l.mu.Unlock()
 	l.changed()
 	// A game that cannot run (a missing or wrong DLL, a damaged file) closes
 	// within moments of opening; say so rather than "EverQuest is open".
@@ -426,6 +439,9 @@ func (l *Launcher) stopAfterGame(g *procs.Proc) {
 	<-g.Done()
 	l.changed()
 	time.Sleep(2 * time.Second)
+	l.wineMu.Lock()
+	l.endWine()
+	l.wineMu.Unlock()
 	for i := 0; i < 300; i++ {
 		l.mu.Lock()
 		stopWithGame := l.Settings.StopServersWithGame

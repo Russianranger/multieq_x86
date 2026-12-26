@@ -152,6 +152,7 @@ type state struct {
 			Fits    bool   `json:"fits"`
 			Problem string `json:"problem"`
 			Running int    `json:"running"`
+			Closed  bool   `json:"closed"`
 		} `json:"client"`
 		Settings struct {
 			StopWithGame bool `json:"stopWithGame"`
