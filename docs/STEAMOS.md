@@ -110,6 +110,7 @@ at that moment.
   [below](#controls), the same buttons do the same things in MultiEQ, because
   it knows those keys. So do the arrow keys, Enter and Esc.
 - **A television** is fine: the page grows with the screen.
+- To see it on the desktop first, run `~/MultiEQ/multieq gamemode` there.
 
 The window is a small browser without anything around it (Electron, from its
 makers' releases on GitHub). It is in `~/MultiEQ/window`, takes 275 MB there, and
