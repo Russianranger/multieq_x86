@@ -1529,7 +1529,7 @@ function renderHome(st) {
   let status = 'Ready to play', tone = '', desc = [], hint = '', cta = 'Play ' + W.world, op = 'play', sec = '', op2 = '', icon = true, steps = 0;
   const text = t => [document.createTextNode(t)];
   if (a.busy) {
-    const starting = /start|play|restart/i.test(a.title || '') || !a.title;
+    const starting = startsWorld(a);
     status = starting ? 'Starting your world' : sentence(a.title || 'Working').replace(/\.$/, '');
     tone = 'neutral';
     desc = text(sentence(a.status || 'Getting ready'));
@@ -1808,11 +1808,13 @@ function reviewUpdate() {
   ], [['Install now', () => { $('home-dialog').close(); $('update-install').click(); }, true], ['Later', null]]);
 }
 
+const startsWorld = a => /start|play|restart/i.test(a.title || '') || !a.title;
 function whatsHappening() {
   const a = S.activity;
-  popup('Starting your world', [
+  const now = el('p', {class: 'example'}, bold(sentence(a.title || 'Working')), el('br'), sentence(a.status || 'Getting ready') + (real(a.since) ? ' (' + since(a.since) + ' so far)' : ''));
+  popup(startsWorld(a) ? 'Starting your world' : 'One moment', !startsWorld(a) ? now : [
     para('MultiEQ starts the local database, opens the world and waits until a zone is ready before it opens EverQuest.'),
-    el('p', {class: 'example'}, bold(sentence(a.title || 'Working')), el('br'), sentence(a.status || 'Getting ready') + (real(a.since) ? ' (' + since(a.since) + ' so far)' : '')),
+    now,
     para('A first start downloads the server and loads the world, which can take a while. Later starts take seconds.'),
   ], a.cancelable ? [['Back', null, true], ['Cancel', async () => { try { await post('/api/cancel'); } catch (e) { fail(e); } }]] : [['Back', null, true]]);
 }
