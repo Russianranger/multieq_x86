@@ -69,6 +69,22 @@ install -d -o deck /tmp/shots
 chmod a+rw /dev/uinput
 (while sleep 0.2; do chmod a+rw /dev/input/event* 2> /dev/null; done) & # what udev does for the player of a Deck
 set +e
+# TEMPORARY: does a plain X program show its last picture?
+cat > /tmp/plain.sh <<'END'
+#!/bin/bash
+unset LD_PRELOAD
+xterm -fs 30 -fa DejaVuSansMono -geometry 30x8 -e bash -c 'for i in 1 2 3 4; do echo LINE $i; sleep 1; done; sleep 20' &
+sleep 8
+id=$(xprop -root GAMESCOPE_FOCUSED_WINDOW | sed 's/.*= //')
+gamescopectl screenshot /tmp/shots/plain-a.png; sleep 1
+magick import -window "$id" /tmp/shots/plain-a-x.png
+sleep 2; gamescopectl screenshot /tmp/shots/plain-b.png; sleep 1
+xdotool mousemove 300 300; sleep 1; gamescopectl screenshot /tmp/shots/plain-c.png; sleep 1
+kill %1
+END
+chmod 755 /tmp/plain.sh
+runuser -u deck -- env HOME=/home/deck XDG_RUNTIME_DIR=/run/user/1000 LANG=C.UTF-8 VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)" \
+  gamescope --backend headless -W 1280 -H 800 -w 1280 -h 800 -- /tmp/plain.sh 2>&1 | grep -vE "scriptmgr|supported DRM|0x3" | tail -40
 runuser -u deck -- env HOME=/home/deck XDG_RUNTIME_DIR=/run/user/1000 LANG=C.UTF-8 GOFLAGS=-buildvcs=false \
   VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)" MULTIEQ_GAMESCOPE=1 MULTIEQ_SHOTS=/tmp/shots \
   go test ./cmd/multieq -run TestUnderGamescope -v -timeout 20m
