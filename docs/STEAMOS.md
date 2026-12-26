@@ -36,7 +36,7 @@ In Desktop Mode (Steam button, Power, Switch to Desktop):
    world's name changes the world.
 3. Choose the game folder (below) and press **Set up and play**. TAKP first
    asks for the account name and password you want to sign in with. The first
-   start of a world downloads its server (Triptych 1.2 GB, TAKP 0.4 GB) and
+   start of a world downloads its server (Triptych 1.1 GB, TAKP 0.4 GB) and
    takes a few minutes; later starts take seconds.
 4. Press **Add MultiEQ to Steam**. From then on MultiEQ is in your library
    under Non-Steam, and works in Game Mode. This downloads its window for Game
@@ -206,6 +206,9 @@ To remove MultiEQ, use **Restore original files** first, then delete
   9 helper files; MultiEQ downloads them once from Microsoft and puts them
   beside `eqgame.exe`. If the Deck was offline at that moment, connect it and
   press Play again.
+- **GitHub's hourly limit was reached.** GitHub answers a limited number of
+  update checks an hour from one internet connection. Wait a while, then press
+  **Try again**. A world that is set up starts without it.
 - **Anything else.** **Get help** saves a report without passwords or your
   user name.
 
@@ -233,7 +236,10 @@ Tested by building and running it, on Linux without a graphics card:
   meant for the game, MultiEQ again after it, and closing. Steam and the game
   were stand-ins. Every control of every page can be reached with the D-pad;
 - MultiEQ updating itself from a stand-in release while a world runs, on the
-  desktop and in Game Mode.
+  desktop and in Game Mode;
+- the published test version 0.4.0-test.1: downloaded into an empty home folder
+  with the command above, both worlds set up from the published servers, started
+  and closed on the desktop, then TAKP from the Game Mode window.
 
 Not tested yet, because it needs a Deck and the game:
 
