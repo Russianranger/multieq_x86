@@ -1,5 +1,6 @@
 /* Game Mode: the window fills the screen and is used with a controller. The
    script is pad.js; it adds .pad-on to the control that is highlighted. */
+html{scrollbar-width:none}
 body[data-gamemode]{padding-bottom:46px}
 body[data-input=pad],body[data-input=pad] *,body[data-input=keys],body[data-input=keys] *{cursor:none!important}
 body[data-gamemode] #browser-system{display:none}

@@ -1,0 +1,44 @@
+name: Game Mode
+
+# Tries the launcher as a player of a Steam Deck has it in Game Mode: its real
+# window under gamescope, which shows the windows there, used with a virtual
+# controller. Steam and EverQuest are stand-ins. The test is TestUnderGamescope
+# in cmd/multieq; its pictures are printed at the end of the log, since they
+# say more than its result.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [steamos]
+    paths:
+      - '.github/workflows/gamemode.yml'
+      - 'cmd/multieq/**'
+      - 'internal/**'
+      - 'go.mod'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gamemode-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gamescope:
+    name: Play with a controller under gamescope
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let programs make virtual controllers
+        run: |
+          sudo modprobe uinput || { sudo apt-get update -qq; sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"; sudo modprobe uinput; }
+          ls -l /dev/uinput
+      - name: Try it on Arch Linux, which SteamOS is made from
+        run: |
+          mkdir -p shots
+          docker run --rm --privileged -v /dev/input:/dev/input -v "$PWD:/src" -w /src archlinux:base bash /src/.github/gamemode.sh
+      - name: The pictures
+        if: always()
+        run: |
+          for f in shots/*.jpg; do [ -e "$f" ] || continue; echo "--- $f"; base64 -w 0 "$f"; echo; done

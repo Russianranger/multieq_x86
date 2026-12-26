@@ -462,7 +462,7 @@ func TestLauncherUpdateThroughTheAPI(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "MultiEQ.exe")
 	os.WriteFile(path, []byte("old program"), 0o755)
-	s.Updater = &selfupdate.Updater{Repo: func() string { return "o/r" }, Current: "0.2.0", Exe: path,
+	s.Updater = &selfupdate.Updater{Repo: func() string { return "o/r" }, Current: "0.2.0", Exe: path, System: "windows",
 		Releases: &ghrel.Client{BaseURL: api}, Download: &fetch.Downloader{Retries: 1},
 		Version: func(context.Context, string) (string, error) { return "0.3.0", nil }}
 	var started []string
