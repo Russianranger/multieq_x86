@@ -32,6 +32,7 @@ while read -r root; do
 done < <(printf '%s\n' "$(config vendorarchexp)" "$(config vendorlibexp)" | sort -u)
 test -f "$p/vendor/lib/DBD/mysql.pm"
 "$here/bundle.sh" "$work/pack" perl/lib/bundled
+"$here/licenses.sh" "$p/licenses" perl libdbi-perl libdbd-mysql-perl
 
 # Every module the quests ask for has to load from here, from another place,
 # and from nowhere else.

@@ -58,9 +58,10 @@ installs: existing ones keep their database and receive migrations.
 ## Linux packs
 
 The *Linux packs* workflow (`.github/workflows/linux.yml`) builds the launcher
-and the packs of both worlds for Linux. It publishes nothing: the results are
-the run's artifacts `MultiEQ-linux`, `pack-triptych` and `pack-takp`, and
-[STEAMOS.md](STEAMOS.md) says how to use them.
+and the packs of both worlds for Linux. A push publishes nothing: the results
+are the run's artifacts `MultiEQ-linux`, `pack-triptych` and `pack-takp`. To try
+a pack of a run, unpack it into `~/MultiEQ/packs/triptych` or
+`~/MultiEQ/packs/takp`; delete that folder afterwards.
 
 - **Triptych** follows the newest stable Windows pack: the same commit of the
   fork, compiled on Debian 12 with GCC, its Perl and LuaJIT. The pack holds the
@@ -76,10 +77,34 @@ the run's artifacts `MultiEQ-linux`, `pack-triptych` and `pack-takp`, and
 - Each pack is booted for two minutes on Arch Linux as a normal user, backed up
   and restored. MariaDB's own Linux archive and the DirectX files from Microsoft
   are tested as the launcher uses them.
+- The libraries in the packs are Debian 12's. `packaging/linux/bundle.sh` puts
+  the licenses of their packages beside them.
 
 The launcher finds published packs by their tag: `linux-triptych-<date>-<run>-<commit>`
 and `linux-takp-<date>-<run>-<commit>`, with the pack's zips and `manifest.json`
 attached.
+
+### Publishing a test version for Linux
+
+1. Put the new version into the download command in [STEAMOS.md](STEAMOS.md) and
+   push.
+2. Start the workflow with that version: **Actions → Linux packs → Run
+   workflow**. GitHub shows that button for workflows on `main` only; for one on
+   another branch, use
+   `gh workflow run linux.yml --ref steamos -f publish=0.4.0-test.2`.
+
+It tests the launcher, builds and boots both packs, and only then publishes
+three pre-releases (`packaging/linux/publish-test.sh`): the two packs, and
+`launcher-v<version>` with the Linux program alone. Test versions of MultiEQ for
+Linux are offered them; regular versions and MultiEQ for Windows are not. Do not
+push to the branch in the meantime: GitHub lets a workflow tag a commit that
+changes a workflow file only while it is the newest one of its branch, and the
+tag then goes to the newest one instead.
+
+A regular launcher for Linux takes regular packs only, and there are none yet.
+Before the first one, edit the releases of the two packs on GitHub and untick
+*Set as a pre-release*. Leave *Set as the latest release* off: MultiEQ for Windows
+updates itself from that one.
 
 ## Launcher
 
@@ -93,7 +118,9 @@ always gets the newest launcher.
 A version with something after a dash, such as `launcher-v0.4.0-test.1`, is a
 test version: it is published as a pre-release, the latest release stays the
 one it was, and only launchers that are test versions themselves are offered
-it.
+it. Pushing such a tag publishes the programs for both systems;
+[the Linux packs workflow](#publishing-a-test-version-for-linux) publishes a
+test version for Linux alone.
 
 Launchers already installed find the release by themselves (Play page,
 **Update and restart**): the updater takes the file for its system from the

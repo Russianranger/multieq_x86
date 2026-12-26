@@ -2,8 +2,11 @@ name: Linux packs
 
 # Builds the launcher and the server packs of both worlds for Linux (SteamOS),
 # and boots each pack in an Arch Linux container, the nearest thing to SteamOS
-# there is. Nothing is published: the results are kept with the run, for
-# trying them on a Steam Deck (docs/STEAMOS.md says how).
+# there is. The results are kept with the run.
+#
+# A push publishes nothing. Started by hand with a version for the launcher,
+# such as 0.4.0-test.1, this publishes the launcher and both packs as test
+# releases, once the launcher's tests have passed and both worlds have booted.
 #
 # Triptych is the server of the newest stable Windows pack: the same commit,
 # with that release's own maps, quests, game add-on and world database. TAKP is
@@ -11,6 +14,10 @@ name: Linux packs
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish as test releases, with this version for the launcher, such as 0.4.0-test.1 (empty: publish nothing)'
+        default: ''
   push:
     branches: [steamos]
     paths:
@@ -24,9 +31,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: linux-packs-${{ github.ref }}
-  cancel-in-progress: true
+concurrency: # a push replaces the build before it, but never one that publishes
+  group: linux-packs-${{ github.ref }}-${{ inputs.publish }}
+  cancel-in-progress: ${{ !inputs.publish }}
 
 jobs:
   plan:
@@ -37,6 +44,19 @@ jobs:
       commit: ${{ steps.p.outputs.commit }}
       stamp: ${{ steps.p.outputs.stamp }}
     steps:
+      - name: Check the version to publish
+        if: inputs.publish != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$ ]]; then
+            echo "::error::This publishes test versions only, such as 0.4.0-test.1. launcher.yml publishes regular ones."; exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/launcher-v$VERSION" > /dev/null 2>&1; then
+            echo "::error::launcher-v$VERSION is published already"; exit 1
+          fi
       - id: p
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,9 +84,11 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build multieq, multieqctl and packtool
+        env:
+          VERSION: ${{ inputs.publish }}
         run: |
           set -euo pipefail
-          packaging/linux/launcher.sh "0.0.0-dev+${GITHUB_SHA::7}" launcher
+          packaging/linux/launcher.sh "${VERSION:-0.0.0-dev+${GITHUB_SHA::7}}" launcher
           mkdir -p tools
           tar -xzf launcher/MultiEQ-linux-x86_64.tar.gz -C tools
           CGO_ENABLED=0 go build -o tools/packtool ./cmd/packtool
@@ -75,7 +97,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MultiEQ-linux
-          path: launcher/*.tar.gz
+          path: launcher/*
           retention-days: 30
           compression-level: 0
       - uses: actions/upload-artifact@v4
@@ -83,6 +105,21 @@ jobs:
           name: part-tools # a tar keeps the programs executable
           path: tools.tar
           retention-days: 3
+
+  tests:
+    name: Test the launcher
+    if: inputs.publish != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The guide has to name this version
+        env:
+          VERSION: ${{ inputs.publish }}
+        run: grep -qF "/launcher-v$VERSION/" docs/STEAMOS.md || { echo "::error file=docs/STEAMOS.md::its download command is for another version"; exit 1; }
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./... && go test -count=1 -timeout 25m ./... # as in launcher.yml
 
   mariadb:
     name: Package MariaDB
@@ -360,3 +397,41 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y libarchive-tools
           MULTIEQ_TEST_DIRECTX=1 go test -count=1 -v -run TestMicrosoft ./internal/directx
+
+  publish:
+    name: Publish the test releases
+    if: inputs.publish != ''
+    needs: [tests, launcher, boot, downloads]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: MultiEQ-linux
+          path: launcher
+      - uses: actions/download-artifact@v4
+        with:
+          name: pack-triptych
+          path: triptych
+      - uses: actions/download-artifact@v4
+        with:
+          name: pack-takp
+          path: takp
+      - name: Check the packs once more
+        run: |
+          set -euo pipefail
+          mkdir tools && tar -xf tools.tar -C tools
+          tools/packtool verify -dir triptych
+          tools/packtool verify -dir takp
+      - name: Publish them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.publish }}
+        run: packaging/linux/publish-test.sh "$VERSION" launcher triptych takp

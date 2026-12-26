@@ -12,9 +12,9 @@ else (the TRASC Play / Manage / Customize / Settings pages) is under
 On Windows, only the **Triptych (TRASC Custom)** world is available for now;
 Traditional EQEmu and TAKP are listed as coming later.
 
-A version for the **Steam Deck** and other Linux computers, with the Triptych
-and the TAKP world, used with the controller in Game Mode, is being made:
-[docs/STEAMOS.md](docs/STEAMOS.md).
+There is a test version for the **Steam Deck** and other Linux computers, with
+the Triptych and the TAKP world, used with the controller in Game Mode:
+[docs/STEAMOS.md](docs/STEAMOS.md) says how to get it.
 
 ## For the player
 

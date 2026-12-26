@@ -14,39 +14,31 @@ system updates do not remove anything. After the first setup it all works
 without a network. In Game Mode the whole launcher is used
 [with the controller](#in-game-mode-with-the-controller).
 
-This is new and has not been released. [What has been tested](#what-has-been-tested)
-says how far it got.
+This is a test version. [What has been tested](#what-has-been-tested) says how
+far it got.
 
 ## Setting it up
 
-Until there is a release, the files come from a build on GitHub. In Desktop
-Mode, signed in to GitHub:
+In Desktop Mode (Steam button, Power, Switch to Desktop):
 
-1. Open the newest finished **Linux packs** run under
-   [Actions](https://github.com/Russianranger/multieq_x86/actions/workflows/linux.yml)
-   (choose the branch `steamos`) and download `MultiEQ-linux`, and `pack-triptych`, `pack-takp` or both.
-2. In a terminal (Konsole):
+1. Open Konsole, paste this (Ctrl + Shift + V) and press Enter:
 
    ```sh
-   cd ~/Downloads
-   bsdtar -xf MultiEQ-linux.zip && tar -xzf MultiEQ-linux-x86_64.tar.gz -C ~
-   # one of these for each world you downloaded
-   mkdir -p ~/MultiEQ/packs/triptych && bsdtar -xf pack-triptych.zip -C ~/MultiEQ/packs/triptych
-   mkdir -p ~/MultiEQ/packs/takp && bsdtar -xf pack-takp.zip -C ~/MultiEQ/packs/takp
+   curl -fL https://github.com/Russianranger/multieq_x86/releases/download/launcher-v0.4.0-test.1/MultiEQ-linux-x86_64.tar.gz | tar -xz -C ~
    ~/MultiEQ/multieq
    ```
 
-   `bsdtar` is there on every SteamOS, because its package manager uses it.
-
-3. The window opens: a page in your browser, without the browser's bars in
+   This puts MultiEQ into the folder `MultiEQ` in your home folder and starts
+   it. Later, start it from Steam (step 4) or with `~/MultiEQ/multieq`.
+2. The window opens: a page in your browser, without the browser's bars in
    Chrome, Edge and other Chromium-based ones. (If the Deck has no browser yet,
    install one from Discover first.) The button at the top right with the
    world's name changes the world.
-4. Choose the game folder (below) and press **Set up and play**. TAKP first
+3. Choose the game folder (below) and press **Set up and play**. TAKP first
    asks for the account name and password you want to sign in with. The first
-   start of Triptych downloads about 1 GB of maps and takes a few minutes;
-   later starts take seconds.
-5. Press **Add MultiEQ to Steam**. From then on MultiEQ is in your library
+   start of a world downloads its server (Triptych 1.2 GB, TAKP 0.4 GB) and
+   takes a few minutes; later starts take seconds.
+4. Press **Add MultiEQ to Steam**. From then on MultiEQ is in your library
    under Non-Steam, and works in Game Mode. This downloads its window for Game
    Mode once (about 120 MB). Under **Settings → Client**, each world can get an
    entry of its own as well (**EverQuest: Triptych**, **EverQuest: TAKP**), which
@@ -170,10 +162,10 @@ saves and stops a world that runs, puts both programs (`multieq` and
 `multieqctl`) in place of the old ones and carries on in the same window. If
 something fails, the old ones stay. **Play** installs newer servers as it does on
 Windows. A test version of MultiEQ (such as 0.4.0-test.1) is offered newer test
-versions; others are offered regular releases only.
+versions, of the servers too; others are offered regular releases only.
 
 MultiEQ can do this wherever it may write to its own folder, which is anywhere in
-your home folder. Until there is a release there is nothing to update to.
+your home folder.
 
 ## Your worlds
 
@@ -186,8 +178,9 @@ which is built from the same server. Accounts from another device need a new
 password after that (**Customize → Players → Set new password**), because each
 install stores passwords with a key of its own; the characters stay.
 
-The files under `~/MultiEQ/packs` are always used instead of a published server.
-Delete that folder once there are releases, or updates will not arrive.
+If you tried MultiEQ before its first release, delete `~/MultiEQ/packs`: a
+server in that folder is always used instead of the published one, so updates
+would not arrive.
 
 The game folder can be on the SD card. Keep `~/MultiEQ` on the internal drive,
 which is faster and cannot be pulled out.
