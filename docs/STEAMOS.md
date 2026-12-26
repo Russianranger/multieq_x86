@@ -23,7 +23,7 @@ Mode, signed in to GitHub:
 
 1. Open the newest finished **Linux packs** run under
    [Actions](https://github.com/Russianranger/multieq_x86/actions/workflows/linux.yml)
-   and download `MultiEQ-linux`, and `pack-triptych`, `pack-takp` or both.
+   (choose the branch `steamos`) and download `MultiEQ-linux`, and `pack-triptych`, `pack-takp` or both.
 2. In a terminal (Konsole):
 
    ```sh
@@ -35,8 +35,10 @@ Mode, signed in to GitHub:
    ~/MultiEQ/multieq
    ```
 
-3. The window opens. The button at the top right with the world's name changes
-   the world.
+3. The window opens: a page in your browser, without the browser's bars in
+   Chrome, Edge and other Chromium-based ones. (If the Deck has no browser yet,
+   install one from Discover first.) The button at the top right with the
+   world's name changes the world.
 4. Choose the game folder (below) and press **Set up and play**. TAKP first
    asks for the account name and password you want to sign in with. The first
    start of Triptych downloads about 1 GB of maps and takes a few minutes;
@@ -94,8 +96,9 @@ game opens; when you leave the game, it stays until the world is saved.
 - The first time a folder is prepared on a Deck, the game is set to the
   screen's 1280 × 800. TAKP also gets its own limiter at 60. Your later changes
   in the game are kept.
-- If the game stutters while zones load, lower **Zone workers** under
-  Manage → Server.
+- The server needs memory too: Triptych about 4.4 GB with its 15 zone workers,
+  TAKP about 0.6 GB. If the Deck runs short, lower **Zone workers** under
+  Manage → Server; 6 should do for one player.
 
 ### Controls
 
@@ -143,12 +146,15 @@ To remove MultiEQ, use **Restore original files** first, then delete
 
 Tested by building and running it, on Linux without a graphics card:
 
-- both servers built for Linux, booted with the real worlds and MariaDB,
-  stopped in order, backed up and restored;
+- both servers built for Linux, booted with the real worlds and MariaDB, zones
+  loaded with their quests, stopped in order, backed up and restored;
 - the whole session as Steam runs it, with a real user `systemd`: first start,
   account, game opened as Steam's child, then everything Steam started killed
   at once, and separately the user session shut down. The world was saved each
   time;
+- starting, closing and killing a small Windows program in place of the game
+  through a real Proton (GE-Proton10-10): it loads the TAKP add-on files,
+  reads `eqhost.txt` and reaches the world;
 - the folder search, the window and the dialogs, with stand-ins for the game
   clients.
 
@@ -156,4 +162,5 @@ Not tested yet, because it needs a Deck and the game:
 
 - the game's picture, sound and frame rate, and which Proton suits each client
   best;
-- Game Mode itself, "Add to Steam" and sleep.
+- signing in and playing;
+- Game Mode itself, **Add to Steam** and sleep.
