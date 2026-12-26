@@ -100,7 +100,7 @@ func (g *GitHubSource) Resolve(ctx context.Context) (*pack.Manifest, error) {
 		return nil, fmt.Errorf("%s of %s: %w", pack.ManifestFile, rel.TagName, err)
 	}
 	for _, c := range m.Components {
-		if _, ok := rel.Asset(c.File); !ok && !c.Optional {
+		if _, ok := rel.Asset(c.File); !ok && !c.Optional && c.Release == "" {
 			return nil, fmt.Errorf("release %s is missing %s", rel.TagName, c.File)
 		}
 	}
@@ -141,6 +141,9 @@ func (g *GitHubSource) small(ctx context.Context, url string, max int64) ([]byte
 // Fetch implements Source. Downloads land in cacheDir and are reused when a
 // verified copy is already there.
 func (g *GitHubSource) Fetch(ctx context.Context, c pack.Component, cacheDir string, progress func(done, total int64)) (string, error) {
+	if c.Release != "" {
+		return g.FetchVersion(ctx, c.Release, c, cacheDir, progress)
+	}
 	g.mu.Lock()
 	rel := g.release
 	g.mu.Unlock()
@@ -192,7 +195,12 @@ func (n NoPacks) Describe() string { return "nowhere" }
 // DirSource reads a pack from a folder holding manifest.json and the component
 // files, as produced by the server-pack build. Used for testing a pack before it
 // is published, and for installing without internet access.
-type DirSource struct{ Dir string }
+type DirSource struct {
+	Dir string
+	// Shared downloads files the pack takes from another release and that are
+	// not in the folder; nil when they have to be.
+	Shared versionFetcher
+}
 
 // Describe implements Source.
 func (d *DirSource) Describe() string { return d.Dir }
@@ -212,8 +220,11 @@ func (d *DirSource) FetchVersion(ctx context.Context, _ string, c pack.Component
 }
 
 // Fetch implements Source. Files are used in place after their hash is checked.
-func (d *DirSource) Fetch(_ context.Context, c pack.Component, _ string, progress func(done, total int64)) (string, error) {
+func (d *DirSource) Fetch(ctx context.Context, c pack.Component, cacheDir string, progress func(done, total int64)) (string, error) {
 	p := filepath.Join(d.Dir, c.File)
+	if _, err := os.Stat(p); err != nil && c.Release != "" && d.Shared != nil {
+		return d.Shared.FetchVersion(ctx, c.Release, c, cacheDir, progress)
+	}
 	if progress != nil {
 		progress(0, c.Size)
 	}

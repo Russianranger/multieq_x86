@@ -4,6 +4,9 @@
 //	packtool manifest -dir dist -version server-20261211-12-8dd1cd0 \
 //	    -source-repo Russianranger/Triptych-Triumvirate -source-ref main -source-commit <sha> \
 //	    -component-version perl=5.24.4.1 -component-version mariadb=12.3.3 ...
+//	packtool manifest -dir dist -platform linux -share windows/manifest.json ...
+//	    takes the maps, quests, game add-on and world database that are not in
+//	    dist from another release, named after the version in its manifest
 //	packtool verify -dir dist
 //	packtool deps -dir <staged server folder> [-system C:\Windows\System32] [-copy-from <dir>]... [-runtime-dir <dir>]...
 //	packtool not-older -release-repo Russianranger/multieq_x86 -source-repo Russianranger/Triptych-Triumvirate -source-commit <sha>
@@ -71,7 +74,9 @@ func sha256File(path string) (string, int64, error) {
 type target struct{ world, platform string }
 
 // buildManifest scans dir and returns the manifest for its component files.
-func buildManifest(dir, version, channel, name string, to target, src pack.Source, versions map[string]string, now time.Time) (*pack.Manifest, error) {
+// What dir lacks and is the same on every system comes from the release of
+// share, when that is set.
+func buildManifest(dir, version, channel, name string, to target, src pack.Source, versions map[string]string, share *pack.Manifest, now time.Time) (*pack.Manifest, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -113,6 +118,19 @@ func buildManifest(dir, version, channel, name string, to target, src pack.Sourc
 			Optional: id == pack.CompSymbols || id == pack.CompAddonSource,
 		})
 	}
+	if share != nil {
+		if share.World != to.world {
+			return nil, fmt.Errorf("%s is a pack for %s, not for %s", share.Version, share.World, to.world)
+		}
+		for _, c := range share.Components {
+			if seen[c.ID] == "" && pack.Shareable(c.ID) {
+				if c.Release == "" {
+					c.Release = share.Version
+				}
+				m.Components = append(m.Components, c)
+			}
+		}
+	}
 	order := map[string]int{}
 	for i, id := range append(append([]string{}, pack.RequiredComponents...), pack.CompSymbols, pack.CompAddonSource) {
 		order[id] = i
@@ -138,6 +156,9 @@ func verify(dir string) error {
 	var problems []string
 	for _, c := range m.Components {
 		sum, size, err := sha256File(filepath.Join(dir, c.File))
+		if c.Release != "" && errors.Is(err, os.ErrNotExist) {
+			continue // in that release
+		}
 		switch {
 		case err != nil:
 			problems = append(problems, fmt.Sprintf("%s: %v", c.File, err))
@@ -335,6 +356,7 @@ func main() {
 	srcRepo := fs.String("source-repo", "", "Triptych repository the server was built from")
 	srcRef := fs.String("source-ref", "", "branch or tag that was built")
 	srcCommit := fs.String("source-commit", "", "commit that was built")
+	share := fs.String("share", "", "manifest.json of the release that has the files dir lacks (manifest)")
 	releaseRepo := fs.String("release-repo", "", "repository the packs are published in (not-older)")
 	system := fs.String("system", "", "Windows system folder to resolve other DLLs against (deps)")
 	var search, runtimes multiFlag
@@ -358,8 +380,18 @@ func main() {
 			}
 			versions[k] = v
 		}
+		var other *pack.Manifest
+		if *share != "" {
+			data, err := os.ReadFile(*share)
+			if err != nil {
+				fail(err)
+			}
+			if other, err = pack.Parse(data); err != nil {
+				fail(err)
+			}
+		}
 		m, err := buildManifest(*dir, *version, *channel, *name, target{*world, *platform},
-			pack.Source{Repo: *srcRepo, Ref: *srcRef, Commit: *srcCommit}, versions, time.Now())
+			pack.Source{Repo: *srcRepo, Ref: *srcRef, Commit: *srcCommit}, versions, other, time.Now())
 		if err != nil {
 			fail(err)
 		}

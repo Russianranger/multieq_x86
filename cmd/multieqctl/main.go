@@ -147,7 +147,7 @@ func main() {
 		l.Settings.DBPort = *dbPort
 	}
 	if *packDir != "" {
-		l.Source = &launch.DirSource{Dir: *packDir}
+		l.Source = &launch.DirSource{Dir: *packDir, Shared: app.GitHub(l.World, l.Settings)}
 	} else {
 		if *repo != "" || *testBuilds {
 			l.Source = app.GitHub(l.World, l.Settings)

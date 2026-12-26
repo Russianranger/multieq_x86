@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"debug/pe"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,50 @@ func writeTestZip(t *testing.T, path, body string, comment ...string) {
 	f.Close()
 }
 
+// A Linux pack has its own programs and takes the rest from the Windows
+// release of the same server.
+func TestLinuxPackSharesWhatIsTheSame(t *testing.T) {
+	windows, linux := t.TempDir(), t.TempDir()
+	for _, f := range []string{"server-7.zip", "maps-7.zip", "quests-7.zip", "client-7.zip", "perl-5.24.zip", "mariadb-12.3.3.zip", "release-peq-1.zip", "symbols-7.zip", "addon-source-7.zip"} {
+		writeTestZip(t, filepath.Join(windows, f), "windows "+f)
+	}
+	for _, f := range []string{"server-l1.zip", "perl-5.36.zip", "mariadb-12.3.3.zip"} {
+		writeTestZip(t, filepath.Join(linux, f), "linux "+f)
+	}
+	base, err := buildManifest(windows, "server-7", "stable", "Triptych", target{pack.Triptych, pack.Windows}, pack.Source{}, nil, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := target{pack.Triptych, pack.Linux}
+	if _, err := buildManifest(linux, "linux-triptych-1", "test", "Triptych", to, pack.Source{}, nil, nil, time.Now()); err == nil {
+		t.Error("a pack without maps was accepted")
+	}
+	m, err := buildManifest(linux, "linux-triptych-1", "test", "Triptych", to, pack.Source{}, nil, base, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range m.Components {
+		got[c.ID] = c.File + " from " + c.Release
+	}
+	want := map[string]string{
+		"server": "server-l1.zip from ", "perl": "perl-5.36.zip from ", "mariadb": "mariadb-12.3.3.zip from ",
+		"maps": "maps-7.zip from server-7", "quests": "quests-7.zip from server-7", "client": "client-7.zip from server-7",
+		"database": "release-peq-1.zip from server-7", "addon-source": "addon-source-7.zip from server-7",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("components: %v", got)
+	}
+	data, _ := m.Marshal()
+	os.WriteFile(filepath.Join(linux, pack.ManifestFile), data, 0o644)
+	if err := verify(linux); err != nil {
+		t.Errorf("verify: %v", err)
+	}
+	if _, err := buildManifest(linux, "x", "test", "TAKP", target{pack.TAKP, pack.Linux}, pack.Source{}, nil, base, time.Now()); err == nil {
+		t.Error("a TAKP pack took files from a Triptych release")
+	}
+}
+
 func TestBuildManifestAndVerify(t *testing.T) {
 	dir := t.TempDir()
 	files := []string{
@@ -47,7 +92,7 @@ func TestBuildManifestAndVerify(t *testing.T) {
 	}
 	m, err := buildManifest(dir, "server-20261211-1-abc1234", "test", "Triptych", target{pack.Triptych, pack.Windows},
 		pack.Source{Repo: "r/x", Ref: "main", Commit: "abc"},
-		map[string]string{"perl": "5.24.4.1", "mariadb": "12.3.3", "database": "release-2026-12-01"}, time.Unix(0, 0))
+		map[string]string{"perl": "5.24.4.1", "mariadb": "12.3.3", "database": "release-2026-12-01"}, nil, time.Unix(0, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,12 +123,12 @@ func TestBuildManifestAndVerify(t *testing.T) {
 	}
 
 	os.Remove(filepath.Join(dir, "perl-5.24.4.1.zip"))
-	if _, err := buildManifest(dir, "v", "test", "T", target{pack.Triptych, pack.Windows}, pack.Source{}, nil, time.Now()); err == nil {
+	if _, err := buildManifest(dir, "v", "test", "T", target{pack.Triptych, pack.Windows}, pack.Source{}, nil, nil, time.Now()); err == nil {
 		t.Fatal("missing required component not reported")
 	}
 	writeTestZip(t, filepath.Join(dir, "perl-a.zip"), "a")
 	writeTestZip(t, filepath.Join(dir, "perl-b.zip"), "b")
-	if _, err := buildManifest(dir, "v", "test", "T", target{pack.Triptych, pack.Windows}, pack.Source{}, nil, time.Now()); err == nil {
+	if _, err := buildManifest(dir, "v", "test", "T", target{pack.Triptych, pack.Windows}, pack.Source{}, nil, nil, time.Now()); err == nil {
 		t.Fatal("duplicate component not reported")
 	}
 }

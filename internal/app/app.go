@@ -427,7 +427,7 @@ func (in *Install) source(w *launch.World, s *state.Settings) launch.Source {
 	if in.Root != "" {
 		dir := filepath.Join(in.Root, "packs", w.ID)
 		if exists(filepath.Join(dir, pack.ManifestFile)) {
-			return &launch.DirSource{Dir: dir}
+			return &launch.DirSource{Dir: dir, Shared: GitHub(w, s)}
 		}
 	}
 	if w.PackTag() == "" {

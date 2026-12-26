@@ -1,0 +1,358 @@
+name: Linux packs
+
+# Builds the launcher and the server packs of both worlds for Linux (SteamOS),
+# and boots each pack in an Arch Linux container, the nearest thing to SteamOS
+# there is. Nothing is published: the results are kept with the run, for
+# trying them on a Steam Deck (docs/STEAMOS.md says how).
+#
+# Triptych is the server of the newest stable Windows pack: the same commit,
+# with that release's own maps, quests, game add-on and world database. TAKP is
+# built from the commits in packaging/takp/pins.env.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [steamos]
+    paths:
+      - 'packaging/**'
+      - '.github/workflows/linux.yml'
+      # the code the boot test runs
+      - 'cmd/multieqctl/**'
+      - 'cmd/packtool/**'
+      - 'internal/launch/**'
+      - 'internal/mariadb/**'
+      - 'internal/eqemu/**'
+      - 'internal/pack/**'
+      - 'internal/procs/**'
+      - 'internal/directx/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-packs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Choose what to build
+    runs-on: ubuntu-latest
+    outputs:
+      repo: ${{ steps.p.outputs.repo }}
+      commit: ${{ steps.p.outputs.commit }}
+      stamp: ${{ steps.p.outputs.stamp }}
+    steps:
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.draft or .prerelease | not) | select(.tag_name | startswith("server-"))] | sort_by(.published_at) | last | .tag_name')
+          gh release download "$base" --repo "$GITHUB_REPOSITORY" --pattern manifest.json --dir base
+          repo=$(jq -r .source.repo base/manifest.json); commit=$(jq -r .source.commit base/manifest.json)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$base does not say which commit it is"; exit 1; }
+          { echo "repo=$repo"; echo "commit=$commit"; echo "stamp=$(date -u +%Y%m%d)-$GITHUB_RUN_NUMBER"; } >> "$GITHUB_OUTPUT"
+          echo "Triptych: \`$base\`, [$repo@${commit:0:7}](https://github.com/$repo/commit/$commit)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-base
+          path: base/manifest.json
+          retention-days: 3
+
+  launcher:
+    name: Build the launcher
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build multieq, multieqctl and packtool
+        env:
+          CGO_ENABLED: '0' # no libraries needed
+        run: |
+          set -euo pipefail
+          flags="-s -w -X github.com/Russianranger/multieq_x86/internal/buildinfo.Version=0.0.0-dev+${GITHUB_SHA::7}"
+          mkdir -p tools/MultiEQ launcher
+          go build -trimpath -ldflags "$flags" -o tools/MultiEQ/ ./cmd/multieq ./cmd/multieqctl
+          go build -o tools/packtool ./cmd/packtool
+          tar -czf launcher/MultiEQ-linux-x86_64.tar.gz -C tools MultiEQ
+          tools/MultiEQ/multieqctl version
+          tar -cf tools.tar -C tools .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MultiEQ-linux
+          path: launcher/*.tar.gz
+          retention-days: 30
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-tools # a tar keeps the programs executable
+          path: tools.tar
+          retention-days: 3
+
+  mariadb:
+    name: Package MariaDB
+    runs-on: ubuntu-latest
+    container: debian:12
+    steps:
+      - name: Install tools and the libraries MariaDB's programs use
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl zip unzip patchelf file binutils \
+            libaio1 liburing2 libncurses6 libtinfo6 libcrypt1 libssl3 libpcre2-8-0 zlib1g libstdc++6 libsystemd0 libnuma1 libpmem1
+          useradd -m build
+      - uses: actions/checkout@v4
+      - name: Package it
+        run: |
+          install -d -o build dist
+          runuser -u build -- bash packaging/linux/mariadb.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-mariadb
+          path: dist/*.zip
+          retention-days: 3
+          compression-level: 0
+
+  triptych:
+    name: Build Triptych
+    needs: [plan, launcher]
+    runs-on: ubuntu-latest
+    container: debian:12
+    timeout-minutes: 150
+    steps:
+      - name: Install the compiler and the server's libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git build-essential cmake ninja-build python3 file zip unzip patchelf \
+            libboost-dev libmariadb-dev libmariadb-dev-compat libssl-dev zlib1g-dev uuid-dev libsodium-dev \
+            libluajit-5.1-dev liblua5.1-0-dev perl libperl-dev libdbi-perl libdbd-mysql-perl
+      - uses: actions/checkout@v4
+        with:
+          path: launcher
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.plan.outputs.repo }}
+          ref: ${{ needs.plan.outputs.commit }}
+          path: triptych
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/Release-NMS-Server/maps/
+            !/Release-NMS-Client/
+            !/Release-NMS-Quests/
+            !/Release-NMS-Plugins/
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-tools
+      - run: mkdir -p tools && tar -xf tools.tar -C tools
+      - name: The programs, if this commit was built before
+        id: built
+        uses: actions/cache@v4
+        with:
+          path: build/bin
+          key: triptych-debian12-${{ needs.plan.outputs.commit }}-${{ hashFiles('launcher/packaging/linux/compile.sh') }}
+      - name: Build
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          launcher/packaging/linux/compile.sh triptych/Release-NMS-Server build
+          rm -f build/bin/*.a
+      - name: Stage the server and its Perl
+        run: |
+          set -eu
+          commit=${{ needs.plan.outputs.commit }}
+          launcher/packaging/server/stage.sh triptych build dist "linux-${{ needs.plan.outputs.stamp }}-$(echo "$commit" | cut -c1-7)" tools/packtool
+          launcher/packaging/linux/perl.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-triptych
+          path: dist/*.zip
+          retention-days: 3
+          compression-level: 0
+
+  takp:
+    name: Build TAKP
+    needs: [plan, launcher, mariadb]
+    runs-on: ubuntu-latest
+    container: debian:12
+    timeout-minutes: 120
+    steps:
+      - name: Install the compiler and the server's libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git build-essential cmake ninja-build python3 file zip unzip patchelf \
+            libboost-dev libmariadb-dev libmariadb-dev-compat libssl-dev zlib1g-dev uuid-dev libsodium-dev \
+            libluajit-5.1-dev liblua5.1-0-dev
+          useradd -m build
+      - uses: actions/checkout@v4
+        with:
+          path: launcher
+      - name: Read the pinned versions
+        run: grep -E '^[A-Z0-9_]+=' launcher/packaging/takp/pins.env >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TAKP_REPO }}
+          ref: ${{ env.TAKP_COMMIT }}
+          path: takp/server
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TAKP_QUESTS_REPO }}
+          ref: ${{ env.TAKP_QUESTS_COMMIT }}
+          path: takp/quests
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TAKP_MAPS_REPO }}
+          ref: ${{ env.TAKP_MAPS_COMMIT }}
+          path: takp/maps
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TRASC_REPO }}
+          ref: ${{ env.TRASC_COMMIT }}
+          path: takp/trasc
+          filter: blob:none
+          sparse-checkout: backend/takp-client
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-mariadb
+          path: mariadb
+      - run: mkdir -p tools && tar -xf tools.tar -C tools
+      - name: The programs, if this commit was built before
+        id: built
+        uses: actions/cache@v4
+        with:
+          path: takp/build/bin
+          key: takp-debian12-${{ env.TAKP_COMMIT }}-${{ hashFiles('launcher/packaging/linux/compile.sh') }}
+      - name: Build
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          launcher/packaging/linux/compile.sh takp/server takp/build
+          rm -f takp/build/bin/*.a
+      - name: Stage the server, quests, maps and game add-on
+        run: launcher/packaging/takp/stage.sh takp dist "linux-${{ needs.plan.outputs.stamp }}-$(echo "$TAKP_COMMIT" | cut -c1-7)" tools/packtool
+      - name: Build the starter world
+        run: |
+          set -eu
+          install -d -o build world-dist mariadb/unpacked
+          runuser -u build -- unzip -q mariadb/mariadb-*.zip -d mariadb/unpacked
+          chmod -R a+rX takp/server/utils
+          runuser -u build -- bash launcher/packaging/takp/database.sh takp/server mariadb/unpacked world-dist
+          mv world-dist/*.zip dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-takp
+          path: dist/*.zip
+          retention-days: 3
+          compression-level: 0
+
+  boot:
+    name: Boot ${{ matrix.world }} on Arch Linux
+    needs: [plan, launcher, mariadb, triptych, takp]
+    strategy:
+      fail-fast: false
+      matrix:
+        world: [triptych, takp]
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    timeout-minutes: 90
+    steps:
+      - name: A player's account, as on a Steam Deck
+        run: useradd -m deck
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-base
+          path: base
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-${{ matrix.world }}
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-mariadb
+          path: dist
+      - name: Write manifest.json
+        env:
+          WORLD: ${{ matrix.world }}
+          STAMP: ${{ needs.plan.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          mkdir -p tools && tar -xf tools.tar -C tools
+          source <(grep -E '^[A-Z0-9_]+=' packaging/versions.env | tr -d '\r')
+          source <(grep -E '^[A-Z0-9_]+=' packaging/takp/pins.env)
+          if [ "$WORLD" = triptych ]; then
+            repo=${{ needs.plan.outputs.repo }}; commit=${{ needs.plan.outputs.commit }}
+            more=(-name "Triptych Triumvirate" -share base/manifest.json)
+          else
+            repo=$TAKP_REPO; commit=$TAKP_COMMIT
+            more=(-name TAKP -component-version "database=$TAKP_SEED_DATE")
+          fi
+          tools/packtool manifest -dir dist -world "$WORLD" -platform linux -channel test -version "linux-$WORLD-$STAMP-${commit:0:7}" \
+            -source-repo "$repo" -source-commit "$commit" -component-version "mariadb=$MARIADB_VERSION" "${more[@]}"
+          chmod -R a+rX dist tools
+          ls -l dist
+      - name: Install and boot it
+        run: |
+          runuser -u deck -- env HOME=/home/deck tools/MultiEQ/multieqctl -world ${{ matrix.world }} \
+            -pack-dir "$PWD/dist" -no-client -smoke 120s launch
+      - name: Back up, change and restore the world
+        run: |
+          runuser -u deck -- env HOME=/home/deck tools/MultiEQ/multieqctl -world ${{ matrix.world }} -quiet \
+            -pack-dir "$PWD/dist" backup-check
+      - name: Make an account
+        if: matrix.world == 'takp'
+        run: |
+          echo secret | runuser -u deck -- env HOME=/home/deck tools/MultiEQ/multieqctl -world takp -quiet \
+            -pack-dir "$PWD/dist" add-login tester
+      - name: Look for script errors
+        run: |
+          cd /home/deck/MultiEQ/worlds/${{ matrix.world }}
+          grep -rhiE "perl error|can't locate|lua.*(error|attempt to)|undefined symbol|cannot open shared object" logs server/logs | sort | uniq -c | sort -rn | head -40 || true
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.world }}
+          path: |
+            /home/deck/MultiEQ/worlds/${{ matrix.world }}/logs
+            /home/deck/MultiEQ/worlds/${{ matrix.world }}/server/logs
+          retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-${{ matrix.world }}
+          path: dist
+          retention-days: 30
+          compression-level: 0
+
+  downloads:
+    name: Test with the real MariaDB and DirectX
+    needs: mariadb
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: part-mariadb
+          path: dist
+      - name: MariaDB as the launcher uses it
+        run: |
+          mkdir mariadb && unzip -q dist/mariadb-*.zip -d mariadb
+          MULTIEQ_TEST_MARIADB="$PWD/mariadb" go test -count=1 -v -run TestRealMariaDB ./internal/mariadb
+      - name: The DirectX files from Microsoft
+        run: |
+          sudo apt-get update && sudo apt-get install -y libarchive-tools
+          MULTIEQ_TEST_DIRECTX=1 go test -count=1 -v -run TestMicrosoft ./internal/directx

@@ -48,6 +48,15 @@ const (
 	Linux    = "linux"
 )
 
+// Shareable reports whether a component is the same on every system.
+func Shareable(id string) bool {
+	switch id {
+	case CompMaps, CompQuests, CompClient, CompDatabase, CompAddonSource:
+		return true
+	}
+	return false
+}
+
 // Requires reports whether a pack for world must have the component id.
 func Requires(world, id string) bool {
 	if world == TAKP && id == CompPerl {
@@ -94,6 +103,10 @@ type Component struct {
 	SHA256   string `json:"sha256"`
 	Size     int64  `json:"size"`
 	Optional bool   `json:"optional,omitempty"`
+	// Release is the tag of another release of the same repository that has the
+	// file. The Linux pack of a server names the Windows pack's for what is the
+	// same on both, such as a gigabyte of maps.
+	Release string `json:"release,omitempty"`
 	// ContentSHA256 is ContentHash of the zip: the same for every pack whose
 	// zip holds the same files, so an unchanged component is not downloaded
 	// again. Packs from before it was added do not have it.
@@ -182,6 +195,9 @@ func (m *Manifest) Validate() error {
 		seen[c.ID] = true
 		if !safeNameRe.MatchString(c.File) || strings.Contains(c.File, "..") {
 			problems = append(problems, fmt.Sprintf("component %q has an unsafe file name %q", c.ID, c.File))
+		}
+		if c.Release != "" && !safeNameRe.MatchString(c.Release) {
+			problems = append(problems, fmt.Sprintf("component %q has an unsafe release name %q", c.ID, c.Release))
 		}
 		if !sha256Re.MatchString(c.SHA256) {
 			problems = append(problems, fmt.Sprintf("component %q has no valid sha256", c.ID))

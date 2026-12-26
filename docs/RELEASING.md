@@ -55,6 +55,32 @@ To change Perl, MariaDB or the world database snapshot, edit
 `packaging/versions.env`. A new world database snapshot only affects new
 installs: existing ones keep their database and receive migrations.
 
+## Linux packs
+
+The *Linux packs* workflow (`.github/workflows/linux.yml`) builds the launcher
+and the packs of both worlds for Linux. It publishes nothing: the results are
+the run's artifacts `MultiEQ-linux`, `pack-triptych` and `pack-takp`, and
+[STEAMOS.md](STEAMOS.md) says how to use them.
+
+- **Triptych** follows the newest stable Windows pack: the same commit of the
+  fork, compiled on Debian 12 with GCC, its Perl and LuaJIT. The pack holds the
+  server programs, Perl and MariaDB; the rest is named in the manifest as part
+  of the Windows release (`packtool manifest -share`), so **do not delete a
+  release that a Linux pack names**.
+- **TAKP** is built from the commits in `packaging/takp/pins.env`, which are the
+  ones TRASC uses on Android. The starter world is put together from the SQL
+  files in Servertakp, updated, checked for the bot tables and dumped
+  (`packaging/takp/database.sh`). To move to a newer server, change the pins
+  together, and give a new database update in `packaging/takp/updates.py` a
+  query that tells whether a world already has it.
+- Each pack is booted for two minutes on Arch Linux as a normal user, backed up
+  and restored. MariaDB's own Linux archive and the DirectX files from Microsoft
+  are tested as the launcher uses them.
+
+The launcher finds published packs by their tag: `linux-triptych-<date>-<run>-<commit>`
+and `linux-takp-<date>-<run>-<commit>`, with the pack's zips and `manifest.json`
+attached.
+
 ## Launcher
 
 Push a tag `launcher-v<version>` (for example `launcher-v0.2.0`). The

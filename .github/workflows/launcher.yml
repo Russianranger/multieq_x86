@@ -4,7 +4,7 @@ on:
   push:
     branches: ['**']
     tags: ['launcher-v*']
-    paths-ignore: ['packaging/**', '.github/workflows/server-pack.yml']
+    paths-ignore: ['packaging/**', '.github/workflows/server-pack.yml', '.github/workflows/linux.yml']
   pull_request:
   workflow_dispatch:
 

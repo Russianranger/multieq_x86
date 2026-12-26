@@ -16,9 +16,39 @@
 | `internal/ghrel`, `internal/fetch`, `internal/archive` | release lookup, verified resumable downloads, safe unzip |
 | `internal/mariadb` | the portable MariaDB instance |
 | `internal/eqemu` | server configs, boot order, ports, environment |
-| `internal/eqclient`, `internal/spellbook` | game folder preparation and the `eqgame.exe` patch |
-| `internal/procs` | hidden server processes in a job object |
-| `packaging/`, `.github/workflows/server-pack.yml` | how server packs are built |
+| `internal/eqclient`, `internal/spellbook` | the EverQuest clients (which one is in a folder), game folder preparation and the `eqgame.exe` patch |
+| `internal/procs` | hidden server processes in a job object (Windows) or found through `/proc` (Linux) |
+| `internal/session` | Linux: playing from Steam, the keeper and the runner |
+| `internal/steam`, `internal/directx` | Linux: Steam's folders and Proton versions, Microsoft's D3DX files |
+| `packaging/`, `.github/workflows/server-pack.yml`, `linux.yml` | how server packs are built |
+
+## Worlds
+
+A world (`launch.World`) is a server (`eqemu.Server`), the client it is made
+for (`eqclient.Kind`) and a folder under `worlds\` with its own database,
+backups and settings. The rest of the launcher asks the world:
+
+| | Triptych | TAKP |
+| --- | --- | --- |
+| Client | Rain of Fear 2: `eqgame.exe` built May 10, 2013 | December 2002, with `eqmac.exe` |
+| Prepared with | spell book patch, `dinput8.dll`, interface files | `eqw.dll`, `eqgame.dll`, `d3d8.dll`, `eqclient.ini` defaults |
+| Login port | UDP 5999 | UDP 6000 |
+| Database updates | the server's own (`world database:updates`) | SQL files in the pack's `server/updates`, noted in the table `multieq_updates` |
+| First account | made by the login server at the first login | made by the launcher (Play asks for it), stored the way the login server checks it |
+| Quests | Perl and Lua | Lua |
+
+Both use the same ports for world, zones and chat, so one runs at a time.
+`launcher.json` in the MultiEQ folder remembers the world used last.
+
+Each world has its own releases: `server-*` holds Triptych for Windows,
+`linux-triptych-*` and `linux-takp-*` the packs for Linux. The manifest says
+which world and system a pack is for, and the launcher refuses any other. A
+component can name another release of the repository (`release`): the Linux
+pack of a Triptych server takes the maps, quests, game add-on and world
+database from the Windows release of the same server.
+
+A pack in `packs/<world>/` in the MultiEQ folder is used instead of a
+release: that is how a build is tried before it is published.
 
 ## The window
 
@@ -276,6 +306,61 @@ database, the database updates) offer no Cancel in the window.
 All server programs run hidden with their output in `logs\console-*.log`. The
 launcher puts itself in a job object with kill-on-close, so if it crashes
 every server program ends with it; the game is started outside the job.
+
+## Linux and SteamOS
+
+The launcher's folder is `~/MultiEQ`; everything above holds there too, with
+these differences.
+
+**Two programs.** When a player picks *Exit game*, or Steam closes, Steam ends
+every program that came out of the shortcut it started, at once. A server
+among them gets no time to save. And Game Mode shows only windows of programs
+that came from Steam. So the work is shared:
+
+- The **keeper** (`multieq -keeper`) is the launcher without a window: it
+  serves the API and runs the server and the database. `systemd-run --user`
+  starts it as a service of the user, outside Steam's reach. (Without systemd
+  it is only detached.)
+- The **runner** (`multieq play takp`) is what the Steam entry starts. It asks
+  the keeper for the world, shows its steps with zenity or kdialog, and opens
+  the game as its own child, in the environment Steam gave it: the keeper sends
+  it an `open` event with the command, and it answers with the process
+  (`internal/web/runner.go`, `internal/session`).
+
+The runner holds an event connection to the keeper, like a window. However the
+runner ends, killed included, the connection ends with it; the keeper then does
+what it does when the last window closes: it has the world save, stops
+everything in order and ends. At a shutdown systemd sends the keeper alone
+SIGTERM (`KillMode=mixed`) and waits up to 110 seconds. A new session that
+starts while the last world still saves waits for it.
+
+`multieq` without arguments opens the window on the keeper, in a Chromium-based
+browser as an app window or in the default browser.
+
+**Processes** are found through `/proc`, Windows programs under Wine included
+(by their name and working folder). There is no job object: children get
+SIGKILL when the thread that started them ends (`Pdeathsig`), except MariaDB,
+which gets SIGTERM so that it closes its files; programs that are left anyway
+are ended at the next start.
+
+**Libraries.** SteamOS lets nobody install any. The packs carry every library
+their programs need except glibc's (`packaging/linux/bundle.sh`), found through
+an `RPATH` relative to the program, which comes before the `LD_LIBRARY_PATH`
+that Steam sets. They are built on Debian 12 for its older glibc. The launcher
+is one static file.
+
+**The game** runs through a Proton that Steam has installed, inside the Steam
+Linux Runtime its manifest names, the way Steam does it
+(`internal/steam`): `STEAM_COMPAT_DATA_PATH` is `proton/` in the world's folder.
+`WINEDLLOVERRIDES` names the client's own DLLs. Microsoft's D3DX files, which
+Wine's own versions do not replace fully for these clients, are taken from the
+DirectX runtime package Microsoft publishes (checked against its SHA-256) and
+put beside `eqgame.exe`, recorded like every other changed file. On a Deck
+(`/sys/devices/virtual/dmi/id`), the first preparation sets 1280 × 800.
+
+**File names.** The clients were made for Windows, where case does not matter:
+files are looked up without it (`eqclient.Path`), so a second `eqw.dll` never
+lands beside `EQW.dll`. MariaDB keeps the case of table names, as on Android.
 
 ## Updating the launcher
 

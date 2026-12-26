@@ -310,7 +310,11 @@ func (l *Launcher) ensureAddonSource(ctx context.Context) (addonSource, error) {
 		return src, errors.New("the add-on source cannot be downloaded from here")
 	}
 	l.status("Downloading the client add-on source")
-	path, err := vf.FetchVersion(ctx, m.Version, c, l.Paths.Cache(), l.progress)
+	from := m.Version
+	if c.Release != "" {
+		from = c.Release
+	}
+	path, err := vf.FetchVersion(ctx, from, c, l.Paths.Cache(), l.progress)
 	if err != nil {
 		return src, err
 	}

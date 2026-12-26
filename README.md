@@ -9,8 +9,11 @@ and opens EverQuest. The window opens on one page with one button; everything
 else (the TRASC Play / Manage / Customize / Settings pages) is under
 **Advanced**.
 
-Only the **Triptych (TRASC Custom)** world is available for now; Traditional
-EQEmu and TAKP are listed as coming later.
+On Windows, only the **Triptych (TRASC Custom)** world is available for now;
+Traditional EQEmu and TAKP are listed as coming later.
+
+A version for the **Steam Deck** and other Linux computers, with the Triptych
+and the TAKP world, is being made: [docs/STEAMOS.md](docs/STEAMOS.md).
 
 ## For the player
 
@@ -136,7 +139,10 @@ server pack before it is published (`multieqctl -pack-dir dist -no-client -smoke
 
 To look at the window without Windows, run
 `MULTIEQ_UI_DEMO=/tmp/demo.url go test ./internal/web -run TestUIDemo -timeout 60m`
-and open the address it writes; it drives a stand-in server.
+and open the address it writes; it drives a stand-in server. With
+`MULTIEQ_UI_DEMO_AS=deck` it is the Steam Deck's window with both worlds.
+
+On Linux, `go build ./cmd/multieq` makes the launcher itself.
 
 How it works: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 Publishing server packs and launcher builds: [docs/RELEASING.md](docs/RELEASING.md).
