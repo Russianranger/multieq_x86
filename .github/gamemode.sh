@@ -73,7 +73,7 @@ set +e
 cat > /tmp/plain.sh <<'END'
 #!/bin/bash
 unset LD_PRELOAD
-xterm -fs 30 -fa DejaVuSansMono -geometry 30x8 -e bash -c 'for i in 1 2 3 4; do echo LINE $i; sleep 1; done; sleep 20' &
+xterm -fs 24 -fa DejaVuSansMono -geometry 40x12 -e bash -c 'for i in 1 2 3; do echo LINE $i; sleep 0.004; echo more; sleep 0.012; echo again; sleep 0.02; echo last $i; sleep 1; done; sleep 20' &
 sleep 8
 id=$(xprop -root GAMESCOPE_FOCUSED_WINDOW | sed 's/.*= //')
 gamescopectl screenshot /tmp/shots/plain-a.png; sleep 1
