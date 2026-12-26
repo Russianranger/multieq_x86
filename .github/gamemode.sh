@@ -20,8 +20,8 @@ cat > /tmp/udmabuf.c <<'END'
 #include <stdarg.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
-#include <sys/timerfd.h>
 #include <unistd.h>
 static int stand_in(const char *path) { return strcmp(path, "/dev/udmabuf") == 0 ? memfd_create("udmabuf", MFD_CLOEXEC) : -1; }
 #define OPEN(name) int name(const char *path, int flags, ...) { \
@@ -41,7 +41,6 @@ int ioctl(int fd, unsigned long what, ...) {
 	return what == DMA_BUF_IOCTL_SYNC ? 0 : r;
 }
 // gamescope waits for a picture to be finished, which plain memory always is.
-// It says so a moment later, as a graphics card would.
 static int ready[4096];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 int epoll_ctl(int ep, int op, int fd, struct epoll_event *ev) {
@@ -52,9 +51,7 @@ int epoll_ctl(int ep, int op, int fd, struct epoll_event *ev) {
 	int r = real(ep, op, known && op != EPOLL_CTL_ADD ? ready[fd] : fd, ev);
 	if (known && op != EPOLL_CTL_MOD) { close(ready[fd]); ready[fd] = 0; }
 	if (op == EPOLL_CTL_ADD && r < 0 && errno == EPERM && fd < 4096) {
-		struct itimerspec moment = {.it_value.tv_nsec = 2000000};
-		ready[fd] = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
-		timerfd_settime(ready[fd], 0, &moment, 0);
+		ready[fd] = eventfd(1, EFD_CLOEXEC);
 		r = real(ep, op, ready[fd], ev);
 	}
 	pthread_mutex_unlock(&lock);
@@ -72,22 +69,6 @@ install -d -o deck /tmp/shots
 chmod a+rw /dev/uinput
 (while sleep 0.2; do chmod a+rw /dev/input/event* 2> /dev/null; done) & # what udev does for the player of a Deck
 set +e
-# TEMPORARY: does a plain X program show its last picture?
-cat > /tmp/plain.sh <<'END'
-#!/bin/bash
-unset LD_PRELOAD
-xterm -fs 24 -fa DejaVuSansMono -geometry 40x12 -e bash -c 'for i in 1 2 3; do echo LINE $i; sleep 0.004; echo more; sleep 0.012; echo again; sleep 0.02; echo last $i; sleep 1; done; sleep 20' &
-sleep 8
-id=$(xprop -root GAMESCOPE_FOCUSED_WINDOW | sed 's/.*= //')
-gamescopectl screenshot /tmp/shots/plain-a.png; sleep 1
-magick import -window "$id" /tmp/shots/plain-a-x.png
-sleep 2; gamescopectl screenshot /tmp/shots/plain-b.png; sleep 1
-xdotool mousemove 300 300; sleep 1; gamescopectl screenshot /tmp/shots/plain-c.png; sleep 1
-kill %1
-END
-chmod 755 /tmp/plain.sh
-runuser -u deck -- env HOME=/home/deck XDG_RUNTIME_DIR=/run/user/1000 LANG=C.UTF-8 VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)" \
-  gamescope --backend headless -W 1280 -H 800 -w 1280 -h 800 -- /tmp/plain.sh 2>&1 | grep -vE "scriptmgr|supported DRM|0x3" | tail -40
 runuser -u deck -- env HOME=/home/deck XDG_RUNTIME_DIR=/run/user/1000 LANG=C.UTF-8 GOFLAGS=-buildvcs=false \
   VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)" MULTIEQ_GAMESCOPE=1 MULTIEQ_SHOTS=/tmp/shots \
   go test ./cmd/multieq -run TestUnderGamescope -v -timeout 20m

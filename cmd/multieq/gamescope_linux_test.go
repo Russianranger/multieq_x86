@@ -86,13 +86,15 @@ sleep 2
 		out, _ := cmd.CombinedOutput()
 		return strings.TrimSpace(string(out))
 	}
+	// shot takes a picture of the window in front. (gamescope's own screenshots
+	// lag behind without a graphics card, whatever program they show.)
 	shot := func(name string) {
 		if dir := os.Getenv("MULTIEQ_SHOTS"); dir != "" {
-			time.Sleep(3 * time.Second)
-			in("gamescopectl", "screenshot", filepath.Join(dir, name+".png"))
+			time.Sleep(2 * time.Second)
 			_, id, _ := strings.Cut(in("xprop", "-root", "GAMESCOPE_FOCUSED_WINDOW"), "= ")
-			t.Logf("%s: %s", name, in("magick", "import", "-window", strings.TrimSpace(id), filepath.Join(dir, name+"-x.png")))
-			time.Sleep(time.Second)
+			if out := in("magick", "import", "-window", strings.TrimSpace(id), filepath.Join(dir, name+".png")); out != "" {
+				t.Logf("%s: %s", name, out)
+			}
 		}
 	}
 	// front is the title of the window that gamescope shows.
