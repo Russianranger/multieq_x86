@@ -12,12 +12,17 @@ pacman -Q gamescope mesa xorg-xwayland
 cat > /tmp/udmabuf.c <<'END'
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/dma-buf.h>
 #include <linux/udmabuf.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <unistd.h>
 static int stand_in(const char *path) { return strcmp(path, "/dev/udmabuf") == 0 ? memfd_create("udmabuf", MFD_CLOEXEC) : -1; }
 #define OPEN(name) int name(const char *path, int flags, ...) { \
 	static int (*real)(const char *, int, ...); \
@@ -34,6 +39,23 @@ int ioctl(int fd, unsigned long what, ...) {
 	if (!real) real = dlsym(RTLD_NEXT, "ioctl");
 	int r = real(fd, what, arg);
 	return what == DMA_BUF_IOCTL_SYNC ? 0 : r;
+}
+// gamescope waits for a picture to be finished, which plain memory always is.
+static int ready[4096];
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+int epoll_ctl(int ep, int op, int fd, struct epoll_event *ev) {
+	static int (*real)(int, int, int, struct epoll_event *);
+	if (!real) real = dlsym(RTLD_NEXT, "epoll_ctl");
+	pthread_mutex_lock(&lock);
+	int known = fd >= 0 && fd < 4096 && ready[fd];
+	int r = real(ep, op, known && op != EPOLL_CTL_ADD ? ready[fd] : fd, ev);
+	if (known && op != EPOLL_CTL_MOD) { close(ready[fd]); ready[fd] = 0; }
+	if (op == EPOLL_CTL_ADD && r < 0 && errno == EPERM && fd < 4096) {
+		ready[fd] = eventfd(1, EFD_CLOEXEC);
+		r = real(ep, op, ready[fd], ev);
+	}
+	pthread_mutex_unlock(&lock);
+	return r;
 }
 END
 gcc -shared -fPIC -O2 -o /tmp/udmabuf.so /tmp/udmabuf.c
