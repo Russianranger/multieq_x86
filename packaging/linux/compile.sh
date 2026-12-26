@@ -8,7 +8,10 @@ set -euo pipefail
 src=$(cd "${1:?server source}" && pwd)
 build=$(mkdir -p "${2:?build folder}" && cd "$2" && pwd)
 
-cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DEQEMU_BUILD_LOGIN=ON -DEQEMU_PREFER_LUA=OFF
+# TAKP's server leaves out the programs that write the client's spell and skill
+# files unless it is told to build them.
+cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DEQEMU_BUILD_LOGIN=ON \
+	-DEQEMU_BUILD_CLIENT_FILES=ON -DEQEMU_PREFER_LUA=OFF
 # Without LuaJIT the server falls back to Lua 5.1, which lacks the bit library
 # some quests use.
 if ! grep -q '^LUAJIT_LIBRARY:FILEPATH=/' "$build/CMakeCache.txt"; then

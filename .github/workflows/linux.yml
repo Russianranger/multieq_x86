@@ -16,15 +16,10 @@ on:
     paths:
       - 'packaging/**'
       - '.github/workflows/linux.yml'
-      # the code the boot test runs
-      - 'cmd/multieqctl/**'
-      - 'cmd/packtool/**'
-      - 'internal/launch/**'
-      - 'internal/mariadb/**'
-      - 'internal/eqemu/**'
-      - 'internal/pack/**'
-      - 'internal/procs/**'
-      - 'internal/directx/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'go.mod'
+      - '!**/*_test.go'
 
 permissions:
   contents: read
@@ -150,7 +145,7 @@ jobs:
       - run: mkdir -p tools && tar -xf tools.tar -C tools
       - name: The programs, if this commit was built before
         id: built
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: build/bin
           key: triptych-debian12-${{ needs.plan.outputs.commit }}-${{ hashFiles('launcher/packaging/linux/compile.sh') }}
@@ -159,6 +154,12 @@ jobs:
         run: |
           launcher/packaging/linux/compile.sh triptych/Release-NMS-Server build
           rm -f build/bin/*.a
+      - name: Keep the programs, whatever happens next
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/bin
+          key: ${{ steps.built.outputs.cache-primary-key }}
       - name: Stage the server and its Perl
         run: |
           set -eu
@@ -224,7 +225,7 @@ jobs:
       - run: mkdir -p tools && tar -xf tools.tar -C tools
       - name: The programs, if this commit was built before
         id: built
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: takp/build/bin
           key: takp-debian12-${{ env.TAKP_COMMIT }}-${{ hashFiles('launcher/packaging/linux/compile.sh') }}
@@ -233,6 +234,12 @@ jobs:
         run: |
           launcher/packaging/linux/compile.sh takp/server takp/build
           rm -f takp/build/bin/*.a
+      - name: Keep the programs, whatever happens next
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: takp/build/bin
+          key: ${{ steps.built.outputs.cache-primary-key }}
       - name: Stage the server, quests, maps and game add-on
         run: launcher/packaging/takp/stage.sh takp dist "linux-${{ needs.plan.outputs.stamp }}-$(echo "$TAKP_COMMIT" | cut -c1-7)" tools/packtool
       - name: Build the starter world
