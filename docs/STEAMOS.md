@@ -158,9 +158,10 @@ Tested by building and running it, on Linux without a graphics card:
   account, game opened as Steam's child, then everything Steam started killed
   at once, and separately the user session shut down. The world was saved each
   time;
-- starting, closing and killing a small Windows program in place of the game
-  through a real Proton (GE-Proton10-10): it loads the TAKP add-on files,
-  reads `eqhost.txt` and reaches the world;
+- starting, closing and killing a small Windows program in place of each game
+  through a real Proton (GE-Proton10-10): it loads the world's own add-on files
+  from the game folder, reads `eqhost.txt` and reaches the world;
+- leaving a world with "Exit game" and starting it, or the other one, at once;
 - the folder search, the window and the dialogs, with stand-ins for the game
   clients.
 

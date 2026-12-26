@@ -91,6 +91,15 @@ func TestWrongClientIsNamed(t *testing.T) {
 			t.Errorf("%s: %v, want %q", c.kind.ID, err, c.want)
 		}
 	}
+	// The right client with a changed program is not called the wrong one.
+	changed := fakeClient(t)
+	write(t, filepath.Join(changed, ExeName), program(t, pe.IMAGE_FILE_MACHINE_I386, time.Date(2013, 5, 10, 23, 30, 0, 0, time.UTC)))
+	if err := RoF2.Check(changed); err == nil || !strings.Contains(err.Error(), "is from Rain of Fear 2, but it has changes") {
+		t.Errorf("a changed RoF2: %v", err)
+	}
+	if err := TAKP.Check(changed); err == nil || !strings.Contains(err.Error(), "has Rain of Fear 2 (built May 2013), but this world needs the TAKP client") {
+		t.Errorf("a changed RoF2 for TAKP: %v", err)
+	}
 	found := TAKP.Find([]string{filepath.Dir(rof2), filepath.Dir(titanium), filepath.Dir(takp)})
 	if len(found) != 3 || !found[0].Fits || found[0].Has != "TAKP" || found[1].Fits || found[1].Problem == "" {
 		t.Fatalf("Find = %+v", found)

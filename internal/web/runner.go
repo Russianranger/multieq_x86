@@ -22,7 +22,10 @@ import (
 // stops as it does when the last window closes.
 
 // start is a game the runner was asked to open.
-type start struct{ done chan started }
+type start struct {
+	by   *client
+	done chan started
+}
 
 type started struct {
 	PID   int    `json:"pid"`
@@ -38,11 +41,21 @@ func (s *Server) setRunner(c *client) {
 	s.L().SetOpenGame(s.openThroughRunner)
 }
 
-// dropRunner forgets c. s.mu is held.
+var errRunnerGone = errors.New("the program that opens the game has closed")
+
+// dropRunner forgets c, and gives up on a game it was opening. s.mu is held.
 func (s *Server) dropRunner(c *client) {
 	if s.runner == c {
 		s.runner = nil
 		s.L().SetOpenGame(nil)
+	}
+	for _, wait := range s.starts {
+		if wait.by == c {
+			select {
+			case wait.done <- started{Error: errRunnerGone.Error()}:
+			default:
+			}
+		}
 	}
 }
 
@@ -56,7 +69,6 @@ func (s *Server) HasRunner() bool {
 // openThroughRunner has the runner open the game and follows it from here.
 func (s *Server) openThroughRunner(g launch.GameStart) (*procs.Proc, error) {
 	id := NewToken()[:16]
-	wait := start{done: make(chan started, 1)}
 	data, err := json.Marshal(struct {
 		ID string `json:"id"`
 		launch.GameStart
@@ -68,8 +80,9 @@ func (s *Server) openThroughRunner(g launch.GameStart) (*procs.Proc, error) {
 	c := s.runner
 	if c == nil {
 		s.mu.Unlock()
-		return nil, errors.New("the program that opens the game has closed")
+		return nil, errRunnerGone
 	}
+	wait := start{by: c, done: make(chan started, 1)}
 	s.starts[id] = wait
 	select {
 	case c.ch <- []byte("event: open\ndata: " + string(data) + "\n\n"):

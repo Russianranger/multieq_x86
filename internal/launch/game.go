@@ -152,7 +152,8 @@ func (l *Launcher) prepareDirectX(ctx context.Context, dir string) error {
 	if len(directx.Missing(store, need)) > 0 {
 		l.status("Getting DirectX from Microsoft (once, 96 MB)")
 	}
-	dl := &fetch.Downloader{HTTP: &http.Client{}, UserAgent: buildinfo.UserAgent()}
+	// Offline, every Play comes through here: the tries are close together.
+	dl := &fetch.Downloader{HTTP: &http.Client{}, UserAgent: buildinfo.UserAgent(), Backoff: 500 * time.Millisecond}
 	err := directx.Ensure(ctx, store, need, func(ctx context.Context, url, dest, sum string, size int64) error {
 		return dl.File(ctx, url, dest, sum, size, l.progress)
 	})

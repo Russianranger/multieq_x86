@@ -235,7 +235,12 @@ func TestRunnerOpensTheGame(t *testing.T) {
 	if code := call(t, ts, s, "POST", "/api/runner/opened", map[string]any{"id": "long gone", "pid": 1}, nil); code != http.StatusGone {
 		t.Errorf("an answer nobody waits for: %d", code)
 	}
-	cancel()
+	// One that is killed while it opens the game is not waited for.
+	began := time.Now()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	if _, err := s.openThroughRunner(launch.GameStart{Program: "game"}); err == nil || err.Error() != errRunnerGone.Error() || time.Since(began) > openWait/2 {
+		t.Errorf("a runner that went away: %v after %s", err, time.Since(began))
+	}
 	for deadline := time.Now().Add(5 * time.Second); s.HasRunner(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the runner is still known after it left")

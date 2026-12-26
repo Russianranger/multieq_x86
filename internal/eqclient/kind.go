@@ -84,7 +84,10 @@ func (k *Kind) Check(dir string) error {
 			return &WrongClient{Dir: dir, Has: "the " + other.Name + " client", Needs: k.Describe}
 		}
 	}
-	if b := Build(dir); b != "" {
+	switch b := Build(dir); {
+	case k == RoF2 && strings.HasPrefix(b, RoF2.Name+" ("):
+		return fmt.Errorf("the eqgame.exe in %s is from %s, but it has changes MultiEQ does not know; put the original file back", dir, RoF2.Name)
+	case b != "":
 		return &WrongClient{Dir: dir, Has: b, Needs: k.Describe}
 	}
 	return k.check(dir)

@@ -32,6 +32,10 @@ type deck struct {
 	out           bytes.Buffer // what the programs print
 }
 
+// linked makes the whole program a part of this test, or Go would not see that
+// it changed and show the result of an earlier run.
+var linked = platformMain
+
 func newDeck(t *testing.T) *deck {
 	t.Helper()
 	d := &deck{t: t, home: t.TempDir()}
@@ -39,6 +43,9 @@ func newDeck(t *testing.T) *deck {
 	d.root = filepath.Join(d.home, "MultiEQ")
 	d.game = filepath.Join(d.home, "Games", "TAKP")
 	d.program = filepath.Join(d.home, "multieq")
+	if linked == nil {
+		t.Fatal("no program")
+	}
 	build := exec.Command("go", "build", "-o", d.program, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building the launcher: %v\n%s", err, out)
@@ -55,11 +62,11 @@ func newDeck(t *testing.T) *deck {
 	d.write(filepath.Join(d.game, "d3dx9_43.dll"), "from Microsoft", 0o644) // or it would be downloaded
 	// This Proton notes how it was started and then "plays" until it is told
 	// to leave (a file named leave appears).
-	launchtest.MakeSteam(t, d.home, `echo "$$ $PPID" > "$HOME/game.pid"
-echo "$@" > "$HOME/game.args"
+	launchtest.MakeSteam(t, d.home, `echo "$@" > "$HOME/game.args"
 env > "$HOME/game.env"
 echo "a line from Proton"
-while [ ! -e "$HOME/leave" ]; do sleep 0.1; done
+echo "$$ $PPID" > "$HOME/game.new" && mv "$HOME/game.new" "$HOME/game.pid"
+while [ -d "$HOME" ] && [ ! -e "$HOME/leave" ]; do sleep 0.1; done
 `)
 
 	// The world is set up as a player who used the window would have left it.
@@ -397,10 +404,18 @@ func TestPlayAgainAtOnce(t *testing.T) {
 		if got := d.read("game.args"); strings.Contains(got, filepath.Join(rof2, "eqgame.exe")+" patchme") != (world == "triptych") {
 			t.Errorf("the game of %s was %q", world, got)
 		}
-		for _, pid := range append(descendants(play.Process.Pid), play.Process.Pid) {
-			syscall.Kill(pid, syscall.SIGKILL)
+		if got := d.read("game.args"); !strings.HasPrefix(got, "waitforexitandrun ") {
+			t.Errorf("game %d was opened beside the last one: %q", i+1, got)
 		}
+		// The game is big: it is gone a moment after the program that opened it.
+		game := descendants(play.Process.Pid)
+		play.Process.Kill()
 		<-ended
+		time.AfterFunc(700*time.Millisecond, func() {
+			for _, pid := range game {
+				syscall.Kill(pid, syscall.SIGKILL)
+			}
+		})
 	}
 	d.wait("everything to end", time.Minute, func() bool { return len(d.left()) == 0 })
 	// Three times TAKP, once Triptych: the second game used the first one's world.

@@ -85,11 +85,14 @@ func (p *Play) Run(ctx context.Context) error {
 	}
 	r := &runner{Play: p, events: events}
 	defer p.UI.Hide()
-	if r.state, err = p.Client.state(ctx); err != nil {
-		return fmt.Errorf("%w (%v)", ErrClosed, err)
+	if err := r.refresh(ctx); err != nil {
+		return err
 	}
 	if r.state.Result != nil {
 		r.last = r.state.Result.Seq
+	}
+	if err := r.lastGame(ctx); err != nil {
+		return err
 	}
 	if err := r.chooseWorld(ctx); err != nil {
 		return err
@@ -107,6 +110,32 @@ func (p *Play) Run(ctx context.Context) error {
 		return err
 	}
 	return r.saved(ctx)
+}
+
+// lastGame gives a game that Steam is ending the moment that takes. One that
+// stays is being played: this session's is another window then.
+func (r *runner) lastGame(ctx context.Context) error {
+	for deadline := time.Now().Add(3 * time.Second); r.state.Snapshot.Client.Running > 0 && time.Now().Before(deadline); {
+		if err := r.pause(ctx, 200*time.Millisecond); err != nil {
+			return err
+		}
+		if err := r.refresh(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pause waits, unless the player or Steam ends the session.
+func (r *runner) pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.UI.Cancelled():
+		return ErrStopped
+	case <-time.After(d):
+		return nil
+	}
 }
 
 func (r *runner) chooseWorld(ctx context.Context) error {
@@ -141,19 +170,17 @@ func (r *runner) ask(ctx context.Context, path string, req any) error {
 			return err
 		}
 		r.UI.Show("Waiting for the last world to be saved", -1)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-r.UI.Cancelled():
-			return ErrStopped
-		case <-time.After(500 * time.Millisecond):
+		if err := r.pause(ctx, 500*time.Millisecond); err != nil {
+			return err
 		}
 	}
 }
 
 func (r *runner) refresh(ctx context.Context) (err error) {
-	r.state, err = r.Client.state(ctx)
-	return err
+	if r.state, err = r.Client.state(ctx); err != nil {
+		return fmt.Errorf("%w (%v)", ErrClosed, err)
+	}
+	return nil
 }
 
 // chooseClient makes sure the world has a game folder it can use, asking for
