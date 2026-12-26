@@ -38,6 +38,7 @@ xterm -title EverQuest -geometry 100x30+0+0 -e sh -c 'while [ -d "$HOME" ] && [ 
 	// above them, and shows those of the entry that Steam names.
 	d.write(filepath.Join(bin, "reaper"), "#!/bin/sh\nshift 3\n\"$@\"\necho \"ended $?\" > \"$HOME/ended\"\n", 0o755)
 	d.write(filepath.Join(bin, "session"), `#!/bin/sh
+unset LD_PRELOAD # gamescope's
 echo "$DISPLAY" > "$HOME/display"
 env > "$HOME/session.env"
 xprop -root -f GAMESCOPECTRL_BASELAYER_APPID 32c -set GAMESCOPECTRL_BASELAYER_APPID `+app+`
