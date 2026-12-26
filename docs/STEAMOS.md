@@ -24,7 +24,7 @@ In Desktop Mode (Steam button, Power, Switch to Desktop):
 1. Open Konsole, paste this (Ctrl + Shift + V) and press Enter:
 
    ```sh
-   curl -fL https://github.com/Russianranger/multieq_x86/releases/download/launcher-v0.4.0-test.1/MultiEQ-linux-x86_64.tar.gz | tar -xz -C ~
+   curl -fL https://github.com/Russianranger/multieq_x86/releases/download/launcher-v0.4.0-test.2/MultiEQ-linux-x86_64.tar.gz | tar -xz -C ~
    ~/MultiEQ/multieq
    ```
 
@@ -238,7 +238,7 @@ Tested by building and running it, on Linux without a graphics card:
 - MultiEQ updating itself from a stand-in release while a world runs, on the
   desktop and in Game Mode;
 - the published test version 0.4.0-test.1: downloaded into an empty home folder
-  with the command above, both worlds set up from the published servers, started
+  with its own command, both worlds set up from the published servers, started
   and closed on the desktop, then TAKP from the Game Mode window.
 
 Not tested yet, because it needs a Deck and the game:
