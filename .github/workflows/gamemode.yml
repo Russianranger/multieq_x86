@@ -12,6 +12,7 @@ on:
     branches: [steamos]
     paths:
       - '.github/workflows/gamemode.yml'
+      - '.github/gamemode.sh'
       - 'cmd/multieq/**'
       - 'internal/**'
       - 'go.mod'
