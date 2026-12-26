@@ -64,15 +64,12 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build multieq, multieqctl and packtool
-        env:
-          CGO_ENABLED: '0' # no libraries needed
         run: |
           set -euo pipefail
-          flags="-s -w -X github.com/Russianranger/multieq_x86/internal/buildinfo.Version=0.0.0-dev+${GITHUB_SHA::7}"
-          mkdir -p tools/MultiEQ launcher
-          go build -trimpath -ldflags "$flags" -o tools/MultiEQ/ ./cmd/multieq ./cmd/multieqctl
-          go build -o tools/packtool ./cmd/packtool
-          tar -czf launcher/MultiEQ-linux-x86_64.tar.gz -C tools MultiEQ
+          packaging/linux/launcher.sh "0.0.0-dev+${GITHUB_SHA::7}" launcher
+          mkdir -p tools
+          tar -xzf launcher/MultiEQ-linux-x86_64.tar.gz -C tools
+          CGO_ENABLED=0 go build -o tools/packtool ./cmd/packtool
           tools/MultiEQ/multieqctl version
           tar -cf tools.tar -C tools .
       - uses: actions/upload-artifact@v4

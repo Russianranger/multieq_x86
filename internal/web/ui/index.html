@@ -212,7 +212,7 @@
    <dl class="facts" id="update-facts"></dl>
    <div class="buttons"><button type="button" class="secondary" id="update-check">Check for updates</button><button type="button" id="update-install" hidden>Install update</button></div>
    <label class="check"><input type="checkbox" id="auto-update"> Install server updates when I press Play</label>
-   <label class="check"><input type="checkbox" id="test-builds"> Include test builds</label>
+   <label class="check"><input type="checkbox" id="test-builds"> <span>Include test builds <span id="test-builds-note"></span></span></label>
    <small>Installing downloads and checks every changed file first, so a failed download changes nothing. Then it stops the server, swaps the files in together (or puts them all back if that fails), backs up the database at the next start and starts the server again if it was running. Saved gameplay rules are kept.</small>
   </article>
  </div>

@@ -124,6 +124,7 @@ type SettingsView struct {
 	MaxWorkers        int      `json:"maxWorkers"`
 	StopWithGame      bool     `json:"stopWithGame"`
 	TestBuilds        bool     `json:"testBuilds"`
+	TestVersion       bool     `json:"testVersion"` // of MultiEQ: it always uses test builds
 	SilenceXMLWarning bool     `json:"silenceXmlWarning"`
 	DailyBackup       bool     `json:"dailyBackup"`
 	KeepBackups       int      `json:"keepBackups"`
@@ -254,7 +255,7 @@ func (l *Launcher) Snapshot() Snapshot {
 	l.mu.Unlock()
 	s.Settings = SettingsView{
 		WorldAddress: st.WorldAddress, Addresses: LocalAddresses(), Workers: st.Workers, MaxWorkers: state.MaxWorkers,
-		StopWithGame: st.StopServersWithGame, TestBuilds: st.IncludeTestBuilds, SilenceXMLWarning: st.SilenceXMLWarning,
+		StopWithGame: st.StopServersWithGame, TestBuilds: st.IncludeTestBuilds || l.TestVersion, TestVersion: l.TestVersion, SilenceXMLWarning: st.SilenceXMLWarning,
 		DailyBackup: !st.NoDailyBackup, KeepBackups: st.KeepBackups, ReleaseRepo: st.ReleaseRepo,
 		AutoUpdate: !st.NoAutoUpdate, AllowNewAccounts: st.AllowNewAccounts, Proton: st.Proton,
 	}

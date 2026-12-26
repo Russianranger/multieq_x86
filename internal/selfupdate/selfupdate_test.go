@@ -97,7 +97,7 @@ func newUpdater(g *fakeGitHub, dir, current string, reports string) *Updater {
 	exe := filepath.Join(dir, "MultiEQ.exe")
 	os.WriteFile(exe, []byte("running program"), 0o755)
 	return &Updater{
-		Repo: func() string { return "o/r" }, Current: current, Exe: exe,
+		Repo: func() string { return "o/r" }, Current: current, Exe: exe, System: "windows",
 		Releases: &ghrel.Client{BaseURL: g.srv.URL},
 		Download: &fetch.Downloader{Retries: 1},
 		Version:  func(context.Context, string) (string, error) { return reports + "\r\n", nil },

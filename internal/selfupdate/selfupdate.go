@@ -10,6 +10,9 @@
 // allows renaming a running program, not replacing it) and the new one takes
 // its name. The launcher then starts the new MultiEQ.exe and exits; the new
 // one removes the old file.
+//
+// On Linux the release has an archive with two programs, multieq and
+// multieqctl. Both are replaced the same way.
 package selfupdate
 
 import (
@@ -21,6 +24,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,8 +40,11 @@ const (
 	TagPrefix = "launcher-v"
 	// AssetName is the program attached to a launcher release.
 	AssetName = "MultiEQ.exe"
-	// ChecksumAsset is attached beside it, for when GitHub gives no digest.
-	ChecksumAsset = "MultiEQ.exe.sha256"
+	// LinuxAssetName is the archive with the programs for Linux.
+	LinuxAssetName = "MultiEQ-linux-x86_64.tar.gz"
+	// ChecksumSuffix names the file attached beside either one, for when
+	// GitHub gives no digest.
+	ChecksumSuffix = ".sha256"
 )
 
 // Info is what the window shows about launcher updates.
@@ -57,7 +65,8 @@ type Info struct {
 type Updater struct {
 	Repo     func() string // the release repository, owner/name
 	Current  string        // this build's version
-	Exe      string        // the running MultiEQ.exe ("" when it cannot be replaced)
+	Exe      string        // the running program ("" when it cannot be replaced)
+	System   string        // what it runs on: "windows" or "linux" (default: this system)
 	Releases *ghrel.Client
 	Download *fetch.Downloader
 	HTTP     *http.Client
@@ -68,6 +77,29 @@ type Updater struct {
 	mu      sync.Mutex
 	last    Info
 	release ghrel.Release
+}
+
+func (u *Updater) linux() bool {
+	return u.System == "linux" || u.System == "" && runtime.GOOS == "linux"
+}
+
+// asset is the file of a release that this system uses.
+func (u *Updater) asset() string {
+	if u.linux() {
+		return LinuxAssetName
+	}
+	return AssetName
+}
+
+// programs are the files an update replaces: the running one, and on Linux
+// the console version beside it.
+func (u *Updater) programs() []string { return programs(u.Exe, u.linux()) }
+
+func programs(exe string, linux bool) []string {
+	if linux {
+		return []string{exe, filepath.Join(filepath.Dir(exe), ConsoleProgram)}
+	}
+	return []string{exe}
 }
 
 // Last is the result of the most recent check.
@@ -91,11 +123,9 @@ func (u *Updater) Check(ctx context.Context) Info {
 	} else {
 		info.Available = strings.TrimPrefix(rel.TagName, TagPrefix)
 		info.NotesURL = rel.HTMLURL
-		if a, ok := rel.Asset(AssetName); ok {
+		if a, ok := rel.Asset(u.asset()); ok {
 			info.Size = a.Size
 			info.Newer = Newer(info.Available, u.Current)
-		} else {
-			info.Error = "the newest launcher release has no " + AssetName
 		}
 	}
 	u.mu.Lock()
@@ -107,12 +137,26 @@ func (u *Updater) Check(ctx context.Context) Info {
 	return info
 }
 
-// latest is the release GitHub marks as the latest when it is a launcher
-// release, otherwise the newest launcher release in the list.
+// IsTest reports whether version is a test version (0.4.0-test.1) or a
+// development build, rather than a regular one.
+func IsTest(version string) bool {
+	v, ok := parseVersion(version)
+	return !ok || v.pre != ""
+}
+
+// latest is the newest launcher release with a program for this system: the
+// one GitHub marks as the latest, or the newest in the list. A test version
+// also takes newer test versions (GitHub's pre-releases); a regular one never
+// does.
 func (u *Updater) latest(ctx context.Context) (ghrel.Release, error) {
 	repo := u.Repo()
+	tests := IsTest(u.Current)
+	usable := func(r ghrel.Release) bool {
+		_, has := r.Asset(u.asset())
+		return has && strings.HasPrefix(r.TagName, TagPrefix) && !r.Draft && (tests || !r.Prerelease)
+	}
 	rel, err := u.Releases.LatestRelease(ctx, repo)
-	if err == nil && strings.HasPrefix(rel.TagName, TagPrefix) && !rel.Draft && !rel.Prerelease {
+	if err == nil && usable(rel) && !tests {
 		return rel, nil
 	}
 	if err != nil && !errors.Is(err, ghrel.ErrNoRelease) {
@@ -123,8 +167,8 @@ func (u *Updater) latest(ctx context.Context) (ghrel.Release, error) {
 		return ghrel.Release{}, err
 	}
 	var best ghrel.Release
-	for _, r := range list {
-		if r.Draft || r.Prerelease || !strings.HasPrefix(r.TagName, TagPrefix) {
+	for _, r := range append(list, rel) {
+		if !usable(r) {
 			continue
 		}
 		if best.TagName == "" || Newer(strings.TrimPrefix(r.TagName, TagPrefix), strings.TrimPrefix(best.TagName, TagPrefix)) {
@@ -132,13 +176,16 @@ func (u *Updater) latest(ctx context.Context) (ghrel.Release, error) {
 		}
 	}
 	if best.TagName == "" {
+		if u.linux() {
+			return ghrel.Release{}, errors.New("no MultiEQ for Linux has been published yet")
+		}
 		return ghrel.Release{}, errors.New("no launcher release has been published yet")
 	}
 	return best, nil
 }
 
-// Prepare downloads and checks the newest release's MultiEQ.exe and returns
-// its path (MultiEQ.exe.new beside the running program).
+// Prepare downloads and checks the newest release's program and returns its
+// path (MultiEQ.exe.new, or multieq.new, beside the running program).
 func (u *Updater) Prepare(ctx context.Context, progress func(done, total int64)) (string, error) {
 	if u.Exe == "" {
 		return "", errors.New("this copy of MultiEQ cannot update itself; download the new version from GitHub")
@@ -155,9 +202,9 @@ func (u *Updater) Prepare(ctx context.Context, progress func(done, total int64))
 		u.mu.Unlock()
 	}
 	want := strings.TrimPrefix(rel.TagName, TagPrefix)
-	a, ok := rel.Asset(AssetName)
+	a, ok := rel.Asset(u.asset())
 	if !ok {
-		return "", fmt.Errorf("release %s has no %s", rel.TagName, AssetName)
+		return "", fmt.Errorf("release %s has no %s", rel.TagName, u.asset())
 	}
 	sum, ok := strings.CutPrefix(a.Digest, "sha256:")
 	if !ok || len(sum) != 64 {
@@ -167,20 +214,26 @@ func (u *Updater) Prepare(ctx context.Context, progress func(done, total int64))
 		}
 	}
 	dest := u.Exe + ".new"
-	if err := u.Download.File(ctx, a.URL, dest, sum, a.Size, progress); err != nil {
+	file, unpack := dest, checkProgram
+	if u.linux() {
+		file = u.Exe + archiveSuffix
+		unpack = func(string) error { return unpackPrograms(file, u.programs()) }
+	}
+	if err := u.Download.File(ctx, a.URL, file, sum, a.Size, progress); err != nil {
 		return "", fmt.Errorf("downloading MultiEQ %s: %w", want, err)
 	}
-	if err := checkProgram(dest); err != nil {
-		os.Remove(dest)
+	if err := unpack(dest); err != nil {
+		u.discard()
 		return "", err
 	}
+	os.Remove(u.Exe + archiveSuffix)
 	version := u.Version
 	if version == nil {
 		version = runVersion
 	}
 	got, err := version(ctx, dest)
 	if err != nil || strings.TrimSpace(got) != want {
-		os.Remove(dest)
+		u.discard()
 		if err == nil {
 			err = fmt.Errorf("it reports version %q", strings.TrimSpace(got))
 		}
@@ -189,11 +242,19 @@ func (u *Updater) Prepare(ctx context.Context, progress func(done, total int64))
 	return dest, nil
 }
 
-// checksum reads MultiEQ.exe.sha256 from the release.
+// discard removes a prepared update.
+func (u *Updater) discard() {
+	os.Remove(u.Exe + archiveSuffix)
+	for _, p := range u.programs() {
+		os.Remove(p + ".new")
+	}
+}
+
+// checksum reads the checksum file from the release.
 func (u *Updater) checksum(ctx context.Context, rel ghrel.Release) (string, error) {
-	a, ok := rel.Asset(ChecksumAsset)
+	a, ok := rel.Asset(u.asset() + ChecksumSuffix)
 	if !ok {
-		return "", fmt.Errorf("release %s gives no checksum for %s; download it from %s instead", rel.TagName, AssetName, rel.HTMLURL)
+		return "", fmt.Errorf("release %s gives no checksum for %s; download it from %s instead", rel.TagName, u.asset(), rel.HTMLURL)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 	if err != nil {
@@ -241,6 +302,9 @@ func runVersion(ctx context.Context, exe string) (string, error) {
 // Swap puts the prepared program in place of the running one, which becomes
 // MultiEQ.exe.old. Undo puts the old one back if the new one cannot start.
 func (u *Updater) Swap(prepared string) (undo func() error, err error) {
+	if u.linux() {
+		return swapPrograms(u.programs())
+	}
 	old := u.Exe + ".old"
 	os.Remove(old)
 	if err := os.Rename(u.Exe, old); err != nil {
@@ -263,9 +327,14 @@ func (u *Updater) Swap(prepared string) (undo func() error, err error) {
 // since the old program may still be closing.
 func Cleanup(exe string, wait time.Duration) {
 	deadline := time.Now().Add(wait)
+	files := []string{exe + ".old", exe + ".new", exe + ".new.part"}
+	if !strings.EqualFold(filepath.Ext(exe), ".exe") {
+		ctl := programs(exe, true)[1]
+		files = append(files, exe+archiveSuffix, exe+archiveSuffix+".part", ctl+".old", ctl+".new")
+	}
 	for {
 		left := false
-		for _, p := range []string{exe + ".old", exe + ".new", exe + ".new.part"} {
+		for _, p := range files {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				left = true
 			}

@@ -10,13 +10,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Russianranger/multieq_x86/internal/app"
 	"github.com/Russianranger/multieq_x86/internal/desktop"
 	"github.com/Russianranger/multieq_x86/internal/launch"
+	"github.com/Russianranger/multieq_x86/internal/procs"
 	"github.com/Russianranger/multieq_x86/internal/session"
 	"github.com/Russianranger/multieq_x86/internal/steam"
 	"github.com/Russianranger/multieq_x86/internal/web"
@@ -40,6 +43,11 @@ func platformMain(args []string) (bool, error) {
 	}
 	switch args[0] {
 	case "-keeper":
+		if len(args) == 3 && args[1] == "-after" {
+			if pid, err := strconv.Atoi(args[2]); err == nil {
+				procs.WaitExit(pid, 6*time.Minute) // it may have a world to save
+			}
+		}
 		return true, keep()
 	case "play":
 		return true, play(args[1:])
@@ -58,8 +66,6 @@ func platformMain(args []string) (bool, error) {
 	case "-h", "-help", "--help", "help":
 		fmt.Println(linuxUsage)
 		return true, nil
-	case "-restart-after":
-		return true, openWindow()
 	}
 	return true, fmt.Errorf("unknown command %q\n\n%s", args[0], linuxUsage)
 }
@@ -87,6 +93,18 @@ func keep() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
 	return run(ctx, false)
+}
+
+// relaunch starts the updated program as the next keeper. It gets this one's
+// address, so that the windows that are open find it by themselves.
+func relaunch(s *web.Server, in *app.Install) func(exe string) error {
+	return func(exe string) error {
+		me := desktop.RunFile{PID: os.Getpid(), Port: s.Port(), Token: s.Token, Started: time.Now()}
+		if err := desktop.WriteRunFile(in.NextFile(), me); err != nil {
+			s.L().Logf("Open windows will not find the new MultiEQ: %v", err)
+		}
+		return session.StartOutside(exe, []string{"-keeper", "-after", strconv.Itoa(me.PID)})
+	}
 }
 
 // connect finds the folder and its keeper.

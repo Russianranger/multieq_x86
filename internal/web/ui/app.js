@@ -735,6 +735,8 @@ function renderUpdates(s) {
   $('pack-reinstall').disabled = busy || !p.installed || s.server.state !== 'stopped';
   const tb = $('test-builds');
   if (document.activeElement !== tb) tb.checked = s.settings.testBuilds;
+  tb.disabled = s.settings.testVersion;
+  set('test-builds-note', s.settings.testVersion ? '(this MultiEQ is a test version and always does)' : '');
 }
 $('update-check').addEventListener('click', async () => {
   const b = $('update-check'); b.disabled = true; b.textContent = 'Checking…';
@@ -1072,7 +1074,8 @@ function renderApp(st) {
   const can = !!(a.newer && a.supported);
   show('app-install', can);
   $('app-install').disabled = busy;
-  if (!a.supported) set('app-note', 'This copy of MultiEQ cannot replace itself. ' + (W.linux ? 'Download the newest MultiEQ for Linux from the release page and put it in place of this one.' : 'Download the newest MultiEQ.exe from the release page instead.'));
+  if (!a.supported) set('app-note', W.linux ? 'MultiEQ may not change the folder it is in, so it cannot replace itself. Move it into your home folder, or download new versions from the release page.' : 'This copy of MultiEQ cannot replace itself. Download the newest MultiEQ.exe from the release page instead.');
+  else if (W.linux) set('app-note', 'Updating downloads the new MultiEQ from GitHub, checks it, puts it in place of this one and starts it; this page comes back by itself. The server stops first if it is running; your world, settings and backups are not touched.');
   show('app-update', can);
   if (can) {
     set('app-update-text', 'MultiEQ ' + a.available + ' is available (you have ' + a.current + ').');
@@ -1086,7 +1089,7 @@ async function updateApp() {
   if (S && S.snapshot.client.running > 0) { notice('Close EverQuest first: MultiEQ restarts to finish the update.', true); return; }
   const running = S && S.snapshot.server.state !== 'stopped';
   task('/api/app/update', {}, ['Update MultiEQ to ' + a.available + '?',
-    'MultiEQ downloads the new version from GitHub, checks it and restarts in a new window.' + (running ? ' The server stops first.' : '') + ' Your world, settings and backups are not touched.',
+    'MultiEQ downloads the new version from GitHub, checks it and restarts' + (W.linux ? '; this page comes back by itself.' : ' in a new window.') + (running ? ' The server stops first.' : '') + ' Your world, settings and backups are not touched.',
     'Update and restart']);
 }
 $('app-install').addEventListener('click', updateApp);
@@ -1861,6 +1864,17 @@ function showResult(r) {
   notice(r.message || (r.ok ? r.title + ': done.' : r.title + ' failed.'), !r.ok, !!r.warn);
   post('/api/result/ack', {seq: r.seq}).catch(() => {});
 }
+// On Linux the new MultiEQ answers at the address of the old one, and this
+// page becomes its window.
+async function comeBack(version) {
+  set('restarting-text', 'MultiEQ ' + version + ' starts in a moment; this page comes back by itself.');
+  show('restarting', true);
+  for (const end = Date.now() + 5 * 60000; Date.now() < end;) {
+    await new Promise(done => setTimeout(done, 700));
+    try { if ((await get('/api/ping')).version === version) { location.reload(); return; } } catch {}
+  }
+  set('restarting-text', 'MultiEQ ' + version + ' did not come back. Close this page and open MultiEQ again.');
+}
 function connect() {
   es = new EventSource('/api/events?t=' + encodeURIComponent(token));
   es.addEventListener('state', e => {
@@ -1889,9 +1903,10 @@ function connect() {
   });
   es.addEventListener('log', e => addLog(JSON.parse(e.data)));
   es.addEventListener('restart', e => {
-    // An update started the new MultiEQ, which opens its own window.
     const r = JSON.parse(e.data);
     restarting = true;
+    if (W.linux) { comeBack(r.version); return; }
+    // An update started the new MultiEQ, which opens its own window.
     set('restarting-text', 'MultiEQ ' + r.version + ' opens in a new window in a moment; this one closes by itself.');
     show('restarting', true);
     setTimeout(() => {
@@ -1908,7 +1923,7 @@ function connect() {
     if (body.dataset.scene === 'addon') loadAddon();
   });
   es.onerror = () => {
-    if (restarting) { es.close(); return; } // the old launcher is gone; the new one has its own window
+    if (restarting) { es.close(); return; } // the old launcher is gone; comeBack or a new window takes over
     if (es.readyState === EventSource.CLOSED) { show('offline', true); setTimeout(connect, 3000); }
     else show('offline', true);
   };

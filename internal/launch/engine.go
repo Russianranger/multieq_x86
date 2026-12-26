@@ -78,6 +78,9 @@ type Launcher struct {
 	PackSystem string
 	// Home overrides the user's home folder, where Steam is looked for (tests).
 	Home string
+	// TestVersion: MultiEQ itself is a test version, which always takes the
+	// test builds of the servers.
+	TestVersion bool
 	// MaintenanceIdle is how long the database stays up after a task while the
 	// server is stopped (default 2 minutes).
 	MaintenanceIdle time.Duration

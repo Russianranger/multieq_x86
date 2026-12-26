@@ -114,7 +114,13 @@ func run(ctx context.Context, window bool) error {
 	describe := func(in *app.Install) web.Info {
 		return web.Info{Version: buildinfo.Version, Root: in.Root, World: in.World, Portable: in.Portable}
 	}
-	s := web.New(l, describe(in), web.NewToken())
+	token, port := web.NewToken(), 0
+	if !window {
+		if last, ok := desktop.TakeOver(in.NextFile()); ok {
+			token, port = last.Token, last.Port
+		}
+	}
+	s := web.New(l, describe(in), token)
 	s.Open = desktop.OpenFolder
 	if in.Root != "" {
 		s.Load = func(world string) (*launch.Launcher, web.Info, error) {
@@ -131,7 +137,7 @@ func run(ctx context.Context, window bool) error {
 	}
 	setUpWindow(s)
 	s.Updater = app.Updater(l.Settings)
-	s.Relaunch = func(exe string) error { return procs.StartDetached(exe, "-restart-after", strconv.Itoa(os.Getpid())) }
+	s.Relaunch = relaunch(s, in)
 	if s.Updater.Exe != "" {
 		go selfupdate.Cleanup(s.Updater.Exe, 2*time.Minute) // what the last update left behind
 	}
@@ -139,7 +145,7 @@ func run(ctx context.Context, window bool) error {
 	for _, n := range in.Notes {
 		l.Logf("%s", n)
 	}
-	ln, err := s.Listen()
+	ln, err := s.Listen(port)
 	if err != nil {
 		return fmt.Errorf("MultiEQ could not open its window: %v", err)
 	}
@@ -303,7 +309,7 @@ func runSelfTest() (string, error) {
 		default:
 		}
 	}
-	ln, err := s.Listen()
+	ln, err := s.Listen(0)
 	if err != nil {
 		return "", err
 	}

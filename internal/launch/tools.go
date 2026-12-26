@@ -720,7 +720,7 @@ func (l *Launcher) UpdateSettings(u SettingsUpdate) error {
 	if u.TestBuilds != nil {
 		next.IncludeTestBuilds = *u.TestBuilds
 		if gh, ok := l.Source.(*GitHubSource); ok {
-			gh.SetIncludePrerelease(*u.TestBuilds)
+			gh.SetIncludePrerelease(*u.TestBuilds || l.TestVersion)
 		}
 	}
 	if u.SilenceXMLWarning != nil {

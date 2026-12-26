@@ -30,6 +30,20 @@ jobs:
           GOOS=windows GOARCH=amd64 go vet ./...
       - name: go test
         run: go test -count=1 -timeout 25m ./... # the launcher tests wait for each other's ports
+      - name: Build multieq and multieqctl for Linux
+        run: |
+          set -euo pipefail
+          ver="0.0.0-dev+${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF" == refs/tags/launcher-v* ]]; then ver="${GITHUB_REF#refs/tags/launcher-v}"; fi
+          packaging/linux/launcher.sh "$ver" bin
+          tar -xzf bin/MultiEQ-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+          [ "$("$RUNNER_TEMP/MultiEQ/multieq" -version)" = "$ver" ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-linux
+          path: bin/MultiEQ-linux-*
+          retention-days: 14
+          compression-level: 0
 
   windows:
     name: Test and build (Windows)
@@ -195,7 +209,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: launcher
+          pattern: launcher*
+          merge-multiple: true
           path: bin
       - name: Create release
         env:
@@ -203,6 +218,11 @@ jobs:
         run: |
           set -euo pipefail
           ver="${GITHUB_REF_NAME#launcher-v}"
+          # A test version (launcher-v0.4.0-test.1) becomes a pre-release: only
+          # launchers that are test versions themselves are offered it, and the
+          # latest release stays the regular one.
+          mark=(--latest --title "MultiEQ launcher $ver")
+          if [[ "$ver" == *-* ]]; then mark=(--prerelease --latest=false --title "MultiEQ launcher $ver (test version)"); fi
           cat > notes.md <<EOF
           **Download [MultiEQ.exe](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/MultiEQ.exe)**, put it anywhere (the Desktop is fine) and double-click it. The launcher opens in its own window.
           Choose your EverQuest (Rain of Fear 2) folder and press **Play**: the first time it downloads the Triptych server (about 1.5 GB) and sets up its portable database. Updating from MultiEQ 0.1 moves your data into C:\\MultiEQ\\worlds\\triptych by itself.
@@ -212,9 +232,12 @@ jobs:
           Already have MultiEQ? It finds this version by itself: **Update and restart** on the Play page (or under Manage, Updates & builds) downloads it, checks it and restarts the launcher.
 
           \`multieqctl.exe\` is the console version, for troubleshooting.
+
+          **Steam Deck and other Linux computers:** \`MultiEQ-linux-x86_64.tar.gz\`, unpacked into your home folder. [The guide](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/STEAMOS.md) has the steps.
           EOF
-          # The launcher's updater checks MultiEQ.exe against GitHub's SHA-256
+          # The launcher's updater checks the program against GitHub's SHA-256
           # of the file, or this file where GitHub gives none.
           (cd bin && sha256sum MultiEQ.exe > MultiEQ.exe.sha256 && cat MultiEQ.exe.sha256)
           gh release create "$GITHUB_REF_NAME" bin/MultiEQ.exe bin/MultiEQ.exe.sha256 bin/multieqctl.exe \
-            --repo "$GITHUB_REPOSITORY" --title "MultiEQ launcher $ver" --notes-file notes.md --latest
+            bin/MultiEQ-linux-x86_64.tar.gz bin/MultiEQ-linux-x86_64.tar.gz.sha256 \
+            --repo "$GITHUB_REPOSITORY" "${mark[@]}" --notes-file notes.md

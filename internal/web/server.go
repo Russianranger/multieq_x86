@@ -269,9 +269,12 @@ func typed(next http.Handler) http.Handler {
 	})
 }
 
-// Listen binds 127.0.0.1 on a free port.
-func (s *Server) Listen() (net.Listener, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+// Listen binds 127.0.0.1 on port, or on a free one when it is 0 or taken.
+func (s *Server) Listen(port int) (net.Listener, error) {
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil && port != 0 {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +568,7 @@ func (s *Server) updateApp(ctx context.Context) (string, error) {
 			s.L().Logf("Stopping the server for the update.")
 			s.L().StopServers(ctx)
 		}
-		s.L().Status("Replacing MultiEQ.exe")
+		s.L().Status("Replacing " + filepath.Base(u.Exe))
 		undo, err := u.Swap(path)
 		if err != nil {
 			return err
@@ -586,6 +589,9 @@ func (s *Server) updateApp(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	s.restart = true
 	s.mu.Unlock()
+	if s.Info.System == "linux" {
+		return fmt.Sprintf("MultiEQ %s is installed.", info.Available), nil
+	}
 	return fmt.Sprintf("MultiEQ %s is installed and opens in a new window.", info.Available), nil
 }
 

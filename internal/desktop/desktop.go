@@ -54,6 +54,14 @@ func RemoveRunFile(path string, pid int) {
 	}
 }
 
+// TakeOver reads and removes the address that a launcher left for the one that
+// follows it. An old one is of no use: nothing waits there any more.
+func TakeOver(path string) (RunFile, bool) {
+	r, err := readRunFile(path)
+	os.Remove(path)
+	return r, err == nil && r.Port != 0 && r.Token != "" && time.Since(r.Started) < 5*time.Minute
+}
+
 func readRunFile(path string) (RunFile, error) {
 	var r RunFile
 	data, err := os.ReadFile(path)

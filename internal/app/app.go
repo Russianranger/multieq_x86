@@ -136,6 +136,10 @@ func (in *Install) UIProfile() string { return filepath.Join(in.base(), "ui") }
 // RunFile holds the running launcher's address.
 func (in *Install) RunFile() string { return filepath.Join(in.base(), "run", "ui.json") }
 
+// NextFile is where a launcher that was updated leaves its address for the new
+// one.
+func (in *Install) NextFile() string { return filepath.Join(in.base(), "run", "next.json") }
+
 // LockFolder names what one launcher at a time may work on: the whole MultiEQ
 // folder, by its first world as older versions did.
 func (in *Install) LockFolder() string {
@@ -417,6 +421,7 @@ func (in *Install) Launcher() (*launch.Launcher, error) {
 		Settings:     s,
 		SettingsPath: in.Settings,
 		Source:       in.source(w, s),
+		TestVersion:  testVersion(),
 	}, nil
 }
 
@@ -436,14 +441,14 @@ func (in *Install) source(w *launch.World, s *state.Settings) launch.Source {
 	return GitHub(w, s)
 }
 
-// Updater updates MultiEQ.exe from the launcher releases in the release
-// repository. Only the Windows program can replace itself.
+// Updater updates MultiEQ itself from the launcher releases in the release
+// repository.
 func Updater(s *state.Settings) *selfupdate.Updater {
 	exe := ""
-	if runtime.GOOS == "windows" {
-		if p, err := os.Executable(); err == nil {
-			exe = p
-		}
+	switch p, err := os.Executable(); {
+	case err != nil:
+	case runtime.GOOS == "windows", runtime.GOOS == "linux" && writable(filepath.Dir(p)):
+		exe = p
 	}
 	api := &http.Client{Timeout: 30 * time.Second}
 	return &selfupdate.Updater{
@@ -458,6 +463,10 @@ func Updater(s *state.Settings) *selfupdate.Updater {
 	}
 }
 
+// testVersion reports whether this is a test version of MultiEQ for Linux. It
+// always takes the test builds of the servers: they are what it is tested with.
+func testVersion() bool { return runtime.GOOS == "linux" && selfupdate.IsTest(buildinfo.Version) }
+
 // GitHub returns the default pack source: the newest server pack for the world
 // and this system published in the settings' release repository.
 func GitHub(w *launch.World, s *state.Settings) *launch.GitHubSource {
@@ -466,7 +475,7 @@ func GitHub(w *launch.World, s *state.Settings) *launch.GitHubSource {
 	return &launch.GitHubSource{
 		TagPrefix:         w.PackTag(),
 		Repo:              strings.TrimSpace(s.ReleaseRepo),
-		IncludePrerelease: s.IncludeTestBuilds,
+		IncludePrerelease: s.IncludeTestBuilds || testVersion(),
 		Releases:          &ghrel.Client{HTTP: api, UserAgent: buildinfo.UserAgent()},
 		Download:          &fetch.Downloader{HTTP: httpc, UserAgent: buildinfo.UserAgent()},
 		HTTP:              api,
