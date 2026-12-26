@@ -28,12 +28,14 @@ Mode, signed in to GitHub:
 
    ```sh
    cd ~/Downloads
-   mkdir -p ~/MultiEQ/packs
-   unzip MultiEQ-linux.zip && tar -xzf MultiEQ-linux-x86_64.tar.gz -C ~
-   unzip pack-triptych.zip -d ~/MultiEQ/packs/triptych
-   unzip pack-takp.zip -d ~/MultiEQ/packs/takp
+   bsdtar -xf MultiEQ-linux.zip && tar -xzf MultiEQ-linux-x86_64.tar.gz -C ~
+   # one of these for each world you downloaded
+   mkdir -p ~/MultiEQ/packs/triptych && bsdtar -xf pack-triptych.zip -C ~/MultiEQ/packs/triptych
+   mkdir -p ~/MultiEQ/packs/takp && bsdtar -xf pack-takp.zip -C ~/MultiEQ/packs/takp
    ~/MultiEQ/multieq
    ```
+
+   `bsdtar` is there on every SteamOS, because its package manager uses it.
 
 3. The window opens: a page in your browser, without the browser's bars in
    Chrome, Edge and other Chromium-based ones. (If the Deck has no browser yet,
@@ -134,6 +136,10 @@ Delete that folder once there are releases, or updates will not arrive.
 The game folder can be on the SD card. Keep `~/MultiEQ` on the internal drive,
 which is faster and cannot be pulled out.
 
+SteamOS updates replace the system and leave your home folder alone, so the
+worlds stay. A factory reset or a new system image erases the home folder too:
+copy `~/MultiEQ/worlds/*/backups` to another device first.
+
 To remove MultiEQ, use **Restore original files** first, then delete
 `~/MultiEQ`, `~/.config/MultiEQ` and `~/.local/share/applications/multieq*.desktop`.
 
@@ -162,6 +168,8 @@ Tested by building and running it, on Linux without a graphics card:
   through a real Proton (GE-Proton10-10): it loads the world's own add-on files
   from the game folder, reads `eqhost.txt` and reaches the world;
 - leaving a world with "Exit game" and starting it, or the other one, at once;
+- setting up TAKP and playing both worlds with all system folders read-only, as
+  SteamOS has them;
 - the folder search, the window and the dialogs, with stand-ins for the game
   clients.
 
