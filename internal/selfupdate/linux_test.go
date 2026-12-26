@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -81,7 +82,7 @@ func content(t *testing.T, dir string) string {
 		if i := strings.LastIndexByte(text, 0); i >= 0 {
 			text = text[i+1:] // the note after a program's header
 		}
-		if fi.Mode().Perm()&0o111 == 0 && strings.HasPrefix(e.Name(), "multieq") {
+		if runtime.GOOS != "windows" && fi.Mode().Perm()&0o111 == 0 && strings.HasPrefix(e.Name(), "multieq") {
 			text += " (cannot be run)"
 		}
 		out = append(out, e.Name()+": "+text)
